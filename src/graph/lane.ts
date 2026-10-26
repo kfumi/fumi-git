@@ -10,21 +10,34 @@
 
 import type { CommitEntry } from "../lib/types";
 
-/** 6 色（相邻位刻意拉开色相），按列号取色 —— 列稳定即颜色稳定 */
+/** 6 色（相邻位刻意拉开色相），按列号取色 —— 列稳定即颜色稳定。
+ *  前三位对齐 ZCode Git Graph 的橙 / 蓝 / 绿（2026-10-26），后三位保留原色板。 */
 export const BRANCH_PALETTE = [
-  "#7C7FF2",
-  "#3ECFB2",
-  "#F0A64B",
+  "#FF8A30",
+  "#4099FF",
+  "#46BF72",
   "#B085F5",
   "#F2708A",
-  "#4EA8F0",
+  "#3ECFB2",
 ];
 
 export const LANE_STEP = 18;
-export const GRAPH_PAD = 14;
-/** 节点半径（外缘含描边约 11.6px，落在 18px 的列距里不粘连、也不显空） */
-export const NODE_R = 5;
-/** 贝塞尔控制点离端点的最大距离 */
+export const GRAPH_PAD = 16;
+/** 连线：2px；深色 55%（ZCode 同参数），浅色 90%（55% 在浅底上会灰得看不清） */
+export const LINE_W = 2;
+export const LINE_ALPHA = 0.55;
+export const LINE_ALPHA_LIGHT = 0.9;
+/** 节点半径：实心填充 r=4 + 2px 页面底色描边，外缘 10px */
+export const NODE_R = 4;
+export const NODE_STROKE = 2;
+/** 选中节点：本体略放大 + 同色细环（1px） */
+export const SELECTED_NODE_R = 4.25;
+export const SELECTED_RING_R = 5.5;
+export const SELECTED_RING_ALPHA = 0.85;
+export const SELECTED_RING_ALPHA_LIGHT = 1;
+/** 曲线肘部：最多用 38px 完成换道，其余路程走垂直直线 */
+export const BEND_RATIO = 0.38;
+export const BEND_MIN = 14;
 export const BEND_MAX = 38;
 
 export interface LaneNode {
@@ -90,22 +103,53 @@ export function windowCols(
 
 export interface CurveCtl {
   move: [number, number];
+  /** 贝塞尔前的直线段终点（向左并回的长边先垂直走再拐） */
+  pre?: [number, number];
   c1: [number, number];
   c2: [number, number];
   to: [number, number];
+  /** 贝塞尔后的直线段终点（向右换道的长边拐完再垂直走） */
+  post?: [number, number];
 }
 
 /**
- * 限幅贝塞尔控制点：bend = min(|Δy| * 0.45, BEND_MAX)。
- * 短边（相邻行）自然弯曲；长边只有首尾各 38px 在弯，中间几乎是直线。
+ * 限幅贝塞尔 + 端点锁定（对齐 ZCode Git Graph 的分段画法）：
+ *   - 同一列 → 直线；
+ *   - 向右换道 → 横移贴着子提交（起点）在 BEND_MAX 内完成，然后垂直走到父提交；
+ *   - 向左并回 → 先垂直走到父提交附近，最后 BEND_MAX 内横移贴住父提交；
+ *   - 肘部内控制点偏移 = clamp(0.38 * 肘部高度, 14, 肘部高度)。
+ *
+ * 关键：长边不能用一个「两端控制点都偏移 38px」的贝塞尔——那样横移会被
+ * 摊到整条边上，跨几十行时就是一条斜贯全屏的线。必须把横移段和直线段拆开。
  */
 export function edgeCurve(x1: number, y1: number, x2: number, y2: number, bendMax = BEND_MAX): CurveCtl {
+  if (x1 === x2) {
+    return { move: [x1, y1], c1: [x1, y1], c2: [x1, y2], to: [x1, y2] };
+  }
   const dy = y2 - y1;
-  const bend = Math.min(Math.abs(dy) * 0.45, bendMax) * (dy >= 0 ? 1 : -1);
+  const sign = dy >= 0 ? 1 : -1;
+  const span = Math.min(Math.abs(dy), bendMax);
+  const offset = Math.min(Math.max(span * BEND_RATIO, BEND_MIN), span);
+  const hasStraight = Math.abs(dy) > span;
+
+  if (x1 < x2) {
+    // 向右换道：肘部贴起点，之后沿目标列垂直走到父提交
+    const elbowY = y1 + sign * span;
+    return {
+      move: [x1, y1],
+      c1: [x1, y1 + sign * offset],
+      c2: [x2, y1 + sign * offset],
+      to: [x2, elbowY],
+      post: hasStraight ? [x2, y2] : undefined,
+    };
+  }
+  // 向左并回：先沿子提交列垂直走，最后在父提交附近拐回目标列
+  const elbowY = y2 - sign * span;
   return {
     move: [x1, y1],
-    c1: [x1, y1 + bend],
-    c2: [x2, y2 - bend],
+    pre: hasStraight ? [x1, elbowY] : undefined,
+    c1: [x1, elbowY + sign * offset],
+    c2: [x2, elbowY + sign * offset],
     to: [x2, y2],
   };
 }
@@ -145,8 +189,8 @@ export function computeGraph(commits: CommitEntry[]): Graph {
     });
   });
 
-  // 边：子提交 lane → 父提交 lane；父提交不可见则沿本列画虚线 stub 到列表底部
-  // （**不新开列**，只作「历史在可见范围外继续」的提示）
+  // 边：子提交 lane → 父提交 lane；颜色取**父提交列色**（侧分支从 merge 点到 fork 点同色），
+  // 父提交不可见则沿本列画虚线 stub 到列表底部（取子提交列色，作「历史在可见范围外继续」的提示）。
   const edges: LaneEdge[] = [];
   commits.forEach((c, row) => {
     const from = nodes.get(c.id)!;
@@ -154,7 +198,7 @@ export function computeGraph(commits: CommitEntry[]): Graph {
       const to = nodes.get(p);
       edges.push(
         to
-          ? { r1: row, l1: from.lane, r2: to.row, l2: to.lane, color: from.color, pending: false }
+          ? { r1: row, l1: from.lane, r2: to.row, l2: to.lane, color: to.color, pending: false }
           : { r1: row, l1: from.lane, r2: commits.length, l2: from.lane, color: from.color, pending: true },
       );
     }

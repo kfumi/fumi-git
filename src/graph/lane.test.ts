@@ -9,6 +9,7 @@ import {
   BEND_MAX,
   LANE_STEP,
   NODE_R,
+  NODE_STROKE,
 } from "./lane";
 import type { CommitEntry } from "../lib/types";
 
@@ -121,10 +122,11 @@ describe("computeGraph", () => {
     expect(laneX(2) - laneX(1)).toBe(laneX(1) - laneX(0));
   });
 
-  it("节点半径与描边能塞进列距内（相邻列不粘连）", () => {
-    expect(NODE_R + 0.8).toBeLessThan(LANE_STEP);
+  it("节点外缘能塞进列距内（相邻列不粘连）", () => {
+    const outer = NODE_R + NODE_STROKE / 2;
+    expect(outer).toBeLessThan(LANE_STEP / 2);
     // 同时要留出呼吸感：列距明显大于节点外缘，避免密集成一片
-    expect(LANE_STEP - (NODE_R + 0.8)).toBeGreaterThanOrEqual(5);
+    expect(LANE_STEP - outer).toBeGreaterThanOrEqual(5);
   });
 
   it("颜色按列号取：同一列同色，不同列不同色", () => {
@@ -133,6 +135,19 @@ describe("computeGraph", () => {
     expect(b.color).toBe(BRANCH_PALETTE[0]);
     expect(c2.color).toBe(BRANCH_PALETTE[1]);
     expect(g.nodes.get("base")!.color).toBe(b.color); // 同列同色
+  });
+
+  it("连线取父提交列色：merge 的第二 parent 从父节点颜色开始", () => {
+    const g = computeGraph([
+      c("merge", ["base", "feat"]),
+      c("feat", ["base"]),
+      c("base"),
+    ]);
+    const toBase = g.edges.find((e) => e.r1 === 0 && e.r2 === 2)!;
+    const toFeat = g.edges.find((e) => e.r1 === 0 && e.r2 === 1)!;
+    expect(toBase.color).toBe(g.nodes.get("base")!.color);
+    expect(toFeat.color).toBe(g.nodes.get("feat")!.color);
+    expect(toFeat.color).not.toBe(g.nodes.get("merge")!.color);
   });
 });
 
@@ -188,35 +203,59 @@ describe("windowCols / graphWidth", () => {
   });
 });
 
-describe("edgeCurve", () => {  it("短边：控制点按 0.45|Δy| 内插，不触发上限", () => {
+describe("edgeCurve", () => {
+  it("同一列 → 直线", () => {
     const g = edgeCurve(20, 0, 20, 20);
     expect(g.move).toEqual([20, 0]);
-    expect(g.c1).toEqual([20, 9]);
-    expect(g.c2).toEqual([20, 11]);
     expect(g.to).toEqual([20, 20]);
+    expect(g.pre).toBeUndefined();
+    expect(g.post).toBeUndefined();
   });
 
-  it("长边：控制点被 BEND_MAX 钳制，首尾之外近乎直线", () => {
+  it("向右换道：肘部贴子提交，之后沿目标列垂直走到父提交", () => {
+    const g = edgeCurve(20, 0, 38, 52);
+    expect(g.c1[0]).toBe(20);
+    expect(g.c2[0]).toBe(38);
+    expect(g.c1[1]).toBeCloseTo(38 * 0.38);
+    expect(g.to[1]).toBe(38); // 肘部在起点 38px 内完成
+    expect(g.post).toEqual([38, 52]); // 剩余路程是直线
+  });
+
+  it("向左并回：先垂直走，最后在父提交附近拐回目标列", () => {
+    const g = edgeCurve(38, 0, 20, 52);
+    expect(g.pre).toEqual([38, 14]); // 52 - 38
+    expect(g.c1[1]).toBeCloseTo(14 + 38 * 0.38);
+    expect(g.c2[1]).toBeCloseTo(14 + 38 * 0.38);
+    expect(g.to).toEqual([20, 52]);
+    expect(g.post).toBeUndefined();
+  });
+
+  it("短边：整条边就是一段贝塞尔，没有多余直线段", () => {
+    const g = edgeCurve(20, 0, 38, 20);
+    expect(g.c1[1]).toBe(14); // 保底 14px，但不超过边高
+    expect(g.c2[1]).toBe(14);
+    expect(g.pre).toBeUndefined();
+    expect(g.post).toBeUndefined();
+  });
+
+  it("长边：横向位移只在起点 38px 内完成，不会斜贯整屏", () => {
     const long = edgeCurve(20, 0, 64, 600);
-    expect(long.c1[1]).toBe(BEND_MAX);
-    expect(long.c2[1]).toBe(600 - BEND_MAX);
-    // 未钳制时控制点会在 270（=600*0.45），正是「鼓成一团」的来源
-    expect(600 * 0.45).toBeGreaterThan(BEND_MAX * 7);
+    expect(long.c1[1]).toBeCloseTo(38 * 0.38);
+    expect(long.c2[1]).toBeCloseTo(38 * 0.38);
+    expect(long.to).toEqual([64, 38]);
+    expect(long.post).toEqual([64, 600]);
+    // 若不拆段，单段贝塞尔的横移会摊到整条 600px 边上——实测参考图里就是这样跑偏的
+    expect(600).toBeGreaterThan(BEND_MAX * 10);
   });
 
-  it("临界长度：恰好等于上限时两者一致", () => {
-    const dy = BEND_MAX / 0.45;
-    const g = edgeCurve(0, 0, 0, dy);
-    expect(g.c1[1]).toBeCloseTo(BEND_MAX);
+  it("向上绘制（Δy 为负）时肘部方向相应翻转", () => {
+    const g = edgeCurve(20, 100, 38, 0);
+    expect(g.to).toEqual([38, 62]);
+    expect(g.post).toEqual([38, 0]);
+    expect(g.c1[1]).toBeCloseTo(100 - 38 * 0.38);
   });
 
-  it("向上绘制（Δy 为负）时控制点方向相应翻转", () => {
-    const g = edgeCurve(20, 100, 20, 0);
-    expect(g.c1).toEqual([20, 100 - BEND_MAX]);
-    expect(g.c2).toEqual([20, BEND_MAX]);
-  });
-
-  it("x 坐标原样透传（垂直切线）", () => {
+  it("x 坐标原样透传（切线沿列方向）", () => {
     const g = edgeCurve(11, 0, 77, 40);
     expect(g.c1[0]).toBe(11);
     expect(g.c2[0]).toBe(77);

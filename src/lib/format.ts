@@ -12,9 +12,12 @@ export function relTime(unixSec: number): string {
   return `${Math.floor(diff / 86400 / 365)} 年前`;
 }
 
+/** 绝对时间：yyyy/MM/dd HH:mm（本地时区，固定宽度便于表格对齐） */
 export function absTime(unixSec: number): string {
   if (!unixSec) return "";
-  return new Date(unixSec * 1000).toLocaleString("zh-CN", { hour12: false });
+  const d = new Date(unixSec * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 /** 头像底色与图谱分支色共用一个调色板（避免双份色板发散） */

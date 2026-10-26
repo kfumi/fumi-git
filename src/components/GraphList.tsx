@@ -2,8 +2,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { GitCommitHorizontal } from "lucide-react";
-import { computeGraph, edgeCurve, graphWidth, laneX, windowCols, NODE_R, type Graph } from "../graph/lane";
+import {
+  computeGraph,
+  edgeCurve,
+  graphWidth,
+  laneX,
+  windowCols,
+  LINE_ALPHA,
+  LINE_ALPHA_LIGHT,
+  LINE_W,
+  NODE_R,
+  NODE_STROKE,
+  SELECTED_NODE_R,
+  SELECTED_RING_ALPHA,
+  SELECTED_RING_ALPHA_LIGHT,
+  SELECTED_RING_R,
+  type Graph,
+} from "../graph/lane";
 import { filterCommits, useRepo } from "../stores/repo";
+import { useTheme } from "../theme";
 import { logFilterActive } from "../lib/filterMenu";
 import { absTime, avatarColor, relTime } from "../lib/format";
 import { classifyRef } from "../lib/refs";
@@ -36,7 +53,7 @@ function CanvasGraph({
   selectedId: string | null;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const mode = document.documentElement.dataset.mode;
+  const resolvedTheme = useTheme((s) => s.resolved);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -51,7 +68,6 @@ function CanvasGraph({
     if (!ctx) return;
     const style = getComputedStyle(document.documentElement);
     const bg = style.getPropertyValue("--bg").trim() || "#0C0D11";
-    const accent = style.getPropertyValue("--accent").trim() || "#7C7FF2";
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, graphW, viewportH);
 
@@ -60,11 +76,11 @@ function CanvasGraph({
     const firstRow = Math.max(0, Math.floor(scrollTop / ROW_H) - 2);
     const lastRow = Math.min(rowCount - 1, Math.ceil((scrollTop + viewportH) / ROW_H) + 2);
 
-    // 连线：限幅贝塞尔。控制点离端点最多 BEND_MAX(38px)，所以跨多行的边
-    // 绝大部分路程就是垂直直线，既不会像「控制点取中点」那样鼓成一团，
-    // 也不需要 VS Code 那种行内正交走线的复杂模型。
-    ctx.lineWidth = 1.6;
-    ctx.globalAlpha = 0.8;
+    // 连线：深色 55% / 浅色 90%，2px。长边走「肘部 + 垂直直线」两段，
+    // 横移只在端点附近发生，不会跨几十行斜着拉过去。
+    const light = resolvedTheme === "light";
+    ctx.lineWidth = LINE_W;
+    ctx.globalAlpha = light ? LINE_ALPHA_LIGHT : LINE_ALPHA;
     for (const e of graph.edges) {
       if (e.r1 > lastRow || e.r2 < firstRow) continue;
       const c = edgeCurve(laneX(e.l1), y(e.r1), laneX(e.l2), y(e.r2));
@@ -73,37 +89,44 @@ function CanvasGraph({
       ctx.setLineDash(e.pending ? [4, 4] : []);
       ctx.beginPath();
       ctx.moveTo(c.move[0], c.move[1]);
+      if (c.pre) ctx.lineTo(c.pre[0], c.pre[1]);
       ctx.bezierCurveTo(c.c1[0], c.c1[1], c.c2[0], c.c2[1], c.to[0], c.to[1]);
+      if (c.post) ctx.lineTo(c.post[0], c.post[1]);
       ctx.stroke();
     }
     ctx.setLineDash([]);
     ctx.globalAlpha = 1;
 
-    // 节点：一律空心圆环（底色填充盖住穿过的连线），选中时填充 accent
+    // 节点：列色实心 + 2px 页面底色描边，连线干净地止于节点外缘；
+    // 选中 = 本体略放大 + 同色细环（ZCode 画法），不改变节点颜色。
     for (let row = firstRow; row <= lastRow; row++) {
       const commit = rows[row];
-      const node = graph.nodes.get(commit?.id ?? "");
+      if (!commit) continue;
+      const node = graph.nodes.get(commit.id);
       if (!node) continue;
-      const isHead = commit.refs.includes("HEAD");
       const x = laneX(node.lane);
       const cy = y(row);
-      if (isHead) {
-        ctx.globalAlpha = 0.13;
-        ctx.fillStyle = node.color;
+      const selected = commit.id === selectedId;
+
+      ctx.beginPath();
+      ctx.arc(x, cy, selected ? SELECTED_NODE_R : NODE_R, 0, Math.PI * 2);
+      ctx.fillStyle = node.color;
+      ctx.fill();
+      ctx.strokeStyle = bg;
+      ctx.lineWidth = NODE_STROKE;
+      ctx.stroke();
+
+      if (selected) {
         ctx.beginPath();
-        ctx.arc(x, cy, NODE_R * 2.2, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.arc(x, cy, SELECTED_RING_R, 0, Math.PI * 2);
+        ctx.globalAlpha = light ? SELECTED_RING_ALPHA_LIGHT : SELECTED_RING_ALPHA;
+        ctx.strokeStyle = node.color;
+        ctx.lineWidth = 1;
+        ctx.stroke();
         ctx.globalAlpha = 1;
       }
-      ctx.fillStyle = commit.id === selectedId ? accent : bg;
-      ctx.strokeStyle = node.color;
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.arc(x, cy, NODE_R, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
     }
-  }, [graph, rows, scrollTop, viewportH, cols, selectedId, mode]);
+  }, [graph, rows, scrollTop, viewportH, cols, selectedId, resolvedTheme]);
 
   return (
     <canvas
@@ -112,7 +135,8 @@ function CanvasGraph({
         position: "sticky",
         top: 0,
         left: 0,
-        zIndex: 0,
+        // 画在行底色之上：选中/悬停底色不能把节点和选中环染淡
+        zIndex: 2,
         pointerEvents: "none",
         display: "block",
       }}
@@ -356,7 +380,7 @@ function CommitRow({
       onContextMenu={onContextMenu}
       style={{ top, height: ROW_H, paddingLeft: graphW + 16 }}
       className={
-        "absolute left-0 right-0 grid cursor-pointer grid-cols-[1fr_76px_70px_56px] items-center gap-[10px] overflow-hidden pr-[14px] transition-colors " +
+        "absolute left-0 right-0 grid cursor-pointer grid-cols-[1fr_76px_112px_56px] items-center gap-[10px] overflow-hidden pr-[14px] transition-colors " +
         (selected ? "bg-sel-strong" : "hover:bg-hover")
       }
     >
@@ -385,8 +409,8 @@ function CommitRow({
         </span>
         <span className="truncate">{commit.author_name}</span>
       </div>
-      <div className="tnum truncate text-right text-[0.71875rem] text-faint" title={absTime(commit.time)}>
-        {relTime(commit.time)}
+      <div className="tnum truncate text-right text-[0.71875rem] text-faint" title={relTime(commit.time)}>
+        {absTime(commit.time)}
       </div>
       <div className="tnum truncate text-right font-mono text-[0.71875rem] text-faint" title={commit.id}>
         {commit.short_id}
