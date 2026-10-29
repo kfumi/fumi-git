@@ -280,10 +280,11 @@ fn parse_log_output(raw: &str) -> Vec<CommitEntry> {
 /// 日志侧筛选（前端「分支 / 提交者 / 日期」三块下拉）。
 ///
 /// 刻意下推到 git 而不是客户端过滤：`--skip` / `--max-count` / `done` 全都在**过滤后**的
-/// 集合上算，分页与空态才不会骗人；分支筛选顶掉 `--all`，并发 lane 随之收窄。
+/// 集合上算，分页与空态才不会骗人；分支筛选顶掉默认视角，并发 lane 随之收窄。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct LogFilter {
-    /// 本地分支短名（后端按 `refs/heads/<name>` 校验后使用）；None = 所有分支（`--all`）
+    /// 本地分支短名（后端按 `refs/heads/<name>` 校验后使用）；None = 默认视角
+    /// （本地/远程分支 + 标签 + 游离 HEAD）
     #[serde(default)]
     pub branch: Option<String>,
     /// 提交者子串（姓名或邮箱，固定串匹配）；None = 不限
@@ -333,7 +334,7 @@ fn resolve_branch_ref(repo: &GitRepo, name: &str) -> GitResult<String> {
 }
 
 /// 拓扑序提交日志（children 恒排在 parent 之前），供前端建图。
-/// 无筛选 = 全分支 `--all`（FumiGit 的默认并发展示）；带筛选则收窄到对应子集。
+/// 无筛选 = 侧栏可见的全部引用（分支 / 远程分支 / 标签 + 游离 HEAD）；带筛选则收窄到对应子集。
 pub fn get_log_filtered(
     repo: &GitRepo,
     skip: usize,
@@ -360,7 +361,20 @@ pub fn get_log_filtered(
     // 版本范围放最后（git 的 revision 参数位）
     match filter.branch() {
         Some(b) => args.push(resolve_branch_ref(repo, b)?),
-        None => args.push("--all".to_string()),
+        None => {
+            // 只有侧栏会列出的引用（`refs/heads` / `refs/remotes` / `refs/tags`）才进图谱。
+            // 不能用 `--all`：它连工具私有命名空间一起画——AI 代理的存档点
+            // （`refs/cindy/savepoints/*`、`refs/codex/turn-diffs/*`）和 `refs/stash` 都不在
+            // 侧栏出现、也没有 ref 徽章，进图谱只是无主 lane，把「所有分支」变成「所有 ref」。
+            args.push("--branches".to_string());
+            args.push("--remotes".to_string());
+            args.push("--tags".to_string());
+            // 游离 HEAD 不属于任何 ref，单独补上；空仓库还没有第一个提交，此时把 HEAD
+            // 交给 git 会直接以 128 退出（`fatal: ambiguous argument 'HEAD'`），必须跳过。
+            if repo.run_ok(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) {
+                args.push("HEAD".to_string());
+            }
+        }
     }
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     let raw = repo.run(&argv)?;
@@ -1783,6 +1797,44 @@ mod tests {
         assert!(two.refs.contains(&"main".to_string()));
         assert!(!two.refs.contains(&"HEAD".to_string()));
         assert!(one.refs.contains(&"HEAD".to_string()));
+    }
+
+    #[test]
+    fn log_default_scope_ignores_tool_private_refs() {
+        let t = repo();
+        commit_file(t.path(), "a.txt", "1", "first");
+        commit_file(t.path(), "a.txt", "2", "second");
+        // 工具私有命名空间里的孤立快照提交：AI 代理（Cindy / Codex）每轮对话往
+        // refs/ 下塞的存档点，既不是分支也不是标签，与主线没有共同祖先。
+        let snapshot = git(t.path(), &["commit-tree", "HEAD^{tree}", "-m", "快照"])
+            .trim()
+            .to_string();
+        for name in ["refs/cindy/savepoints/s1", "refs/codex/turn-diffs/x", "refs/stash"] {
+            git(t.path(), &["update-ref", name, &snapshot]);
+        }
+        // 前提：`--all` 确实会把这些 ref 画进来，否则本用例证明不了默认视角挡掉了它们
+        assert!(git(t.path(), &["log", "--all", "--format=%s"]).contains("快照"));
+
+        let r = GitRepo::open(t.path()).unwrap();
+        let page = get_log(&r, 0, 50).unwrap();
+        let subjects: Vec<&str> = page.commits.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, vec!["second", "first"]);
+        assert!(page.done);
+    }
+
+    #[test]
+    fn log_default_scope_keeps_commits_on_detached_head() {
+        let t = repo();
+        commit_file(t.path(), "a.txt", "1", "one");
+        commit_file(t.path(), "a.txt", "2", "two");
+        // 分离 HEAD 上再提交：该提交不被任何分支引用，只能靠 HEAD 进入图谱
+        git(t.path(), &["checkout", "-q", "--detach", "HEAD~1"]);
+        commit_file(t.path(), "a.txt", "3", "detached");
+        let r = GitRepo::open(t.path()).unwrap();
+        let page = get_log(&r, 0, 10).unwrap();
+        let subjects: Vec<&str> = page.commits.iter().map(|c| c.subject.as_str()).collect();
+        assert!(subjects.contains(&"detached"), "{subjects:?}");
+        assert_eq!(subjects.len(), 3, "{subjects:?}");
     }
 
     #[test]
@@ -3483,7 +3535,7 @@ mod tests {
             ..Default::default()
         };
 
-        // 无筛选 = 既有行为：--all 全分支（4 个提交）
+        // 无筛选 = 侧栏可见的全部引用（4 个提交）
         assert_eq!(subjects(&LogFilter::default()).len(), 4);
         // 分支筛选：main 不含两个分叉分支上的提交
         let main = subjects(&only("main"));
