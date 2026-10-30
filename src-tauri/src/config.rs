@@ -55,7 +55,10 @@ pub fn save(path: &Path, cfg: &AppConfig) {
     }
 }
 
-/// 把 path 移到最近列表首位（去重，容量 10）。
+/// 把 path 移到最近列表首位（去重，不设条数上限）。
+///
+/// 条目只有 path/name/时间戳，不截断也占不了多少配置体积；列表过长由欢迎页内滚承接，
+/// 需要清理时用户在欢迎页逐条移除。
 pub fn touch_recent(cfg: &mut AppConfig, path: &str, name: &str) {
     let now = now_millis();
     cfg.recent_repos.retain(|e| e.path != path);
@@ -67,7 +70,6 @@ pub fn touch_recent(cfg: &mut AppConfig, path: &str, name: &str) {
             last_opened: now,
         },
     );
-    cfg.recent_repos.truncate(10);
 }
 
 fn now_millis() -> i64 {
@@ -96,6 +98,23 @@ mod tests {
         assert_eq!(loaded.theme, "system");
         assert_eq!(loaded.recent_repos.len(), 2);
         assert_eq!(loaded.recent_repos[1].name, "other");
+    }
+
+    #[test]
+    fn recent_repos_keeps_all_entries() {
+        let mut cfg = AppConfig::default();
+        for i in 0..12 {
+            touch_recent(&mut cfg, &format!("D:/repos/r{i}"), &format!("r{i}"));
+        }
+        // 超过旧上限 10 也不淘汰：全部保留，最新在前
+        assert_eq!(cfg.recent_repos.len(), 12);
+        assert_eq!(cfg.recent_repos[0].path, "D:/repos/r11");
+        assert_eq!(cfg.recent_repos[11].path, "D:/repos/r0");
+        // 重新打开旧条目只前置，不挤掉任何一条
+        touch_recent(&mut cfg, "D:/repos/r0", "r0");
+        assert_eq!(cfg.recent_repos.len(), 12);
+        assert_eq!(cfg.recent_repos[0].path, "D:/repos/r0");
+        assert_eq!(cfg.recent_repos[11].path, "D:/repos/r1");
     }
 
     #[test]

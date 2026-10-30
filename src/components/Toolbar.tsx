@@ -94,12 +94,20 @@ export function Toolbar() {
     setBusy(null);
   };
 
-  // 仓库切换菜单：最近仓库（当前项不列）→ 打开新目录 → 关闭回欢迎页
+  // 仓库切换菜单：最近仓库（当前仓库打勾置灰，与分支下拉同构；不跳过它，
+  // 否则 N 个仓库只显示 N-1 条，容易被误读成「上限」）→ 打开新目录 → 关闭回欢迎页
   const repoMenuItems = (): MenuItem[] => {
     const items: MenuItem[] = [];
     for (const e of config?.recent_repos ?? []) {
-      if (e.path === meta.path) continue;
-      items.push({ label: e.name, hint: e.path, onSelect: () => void openRepo(e.path) });
+      const current = e.path === meta.path;
+      items.push({
+        label: e.name,
+        hint: current ? "当前仓库" : e.path,
+        title: e.path,
+        active: current,
+        disabled: current,
+        onSelect: () => void openRepo(e.path),
+      });
     }
     if (items.length > 0) items.push({ kind: "separator" });
     items.push({ label: "打开仓库目录…", onSelect: () => void pickAndOpenRepo() });

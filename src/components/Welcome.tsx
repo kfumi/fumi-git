@@ -40,7 +40,7 @@ export function Welcome() {
       {config && config.recent_repos.length > 0 && (
         <div style={{ animationDelay: "140ms" }} className="rise-in relative w-[520px]">
           <h4 className="section-label mb-1.5 px-1">最近打开</h4>
-          <div className="overflow-hidden rounded-xl border border-brd bg-panel shadow-card">
+          <div className="max-h-[min(52vh,420px)] overflow-y-auto rounded-xl border border-brd bg-panel shadow-card">
             {config.recent_repos.map((e) => (
               <div key={e.path} className="group flex items-center border-b border-brd-soft last:border-b-0">
                 <button
