@@ -2,7 +2,8 @@
 // IPC 返回视为类型化契约（见 docs/agents 域规则），本模块是前端唯一业务状态源。
 import { create } from "zustand";
 import { asGitError, ipc } from "../lib/ipc";
-import { applyBlockChoice, parseConflictBlocks } from "../lib/conflict";
+import { parseConflictBlocks } from "../lib/conflict";
+import { buildMergedContent, merge3, type MergeChoice } from "../lib/merge3";
 import { authorStatsOf, type AuthorStat } from "../lib/filterMenu";
 import type {
   AppConfig,
@@ -144,6 +145,10 @@ interface RepoState {
     result: string | null;
     loading: boolean;
   } | null;
+  /** 冲突区选区（按路径持久于会话内）：右栏 ↔ 放大弹窗切换、关了再开都不丢 */
+  conflictChoices: Record<string, Record<number, MergeChoice>>;
+  /** 冲突解决放大弹窗（三栏视图放不下时用） */
+  conflictDialogOpen: boolean;
 
   /** 右栏「比较」模式（与 HEAD 比较，工单 08）：进入后压过提交详情 / 工作区 diff */
   compare: {
@@ -247,8 +252,10 @@ interface RepoState {
   continueOperationFlow: () => Promise<void>;
   /** 在系统默认应用中打开文件（手动编辑冲突） */
   openConflictInEditor: (path: string) => Promise<void>;
-  /** 冲突块逐块取舍：把第 index 块替换为所选一侧内容并写回工作区（不自动 add） */
-  applyConflictBlock: (path: string, blockIndex: number, side: "ours" | "theirs") => Promise<void>;
+  /** 冲突区逐块取舍：按三方合并模型重拼结果并写回工作区（不自动 add） */
+  chooseConflictSide: (path: string, regionIndex: number, choice: MergeChoice) => Promise<void>;
+  /** 关闭冲突解决弹窗（同时清掉当前冲突视图；选区按路径保留在 conflictChoices） */
+  closeConflictDialog: () => void;
   /** 拣选提交到当前分支（脏树拒绝；空提交给跳过/放弃选择） */
   cherryPickFlow: (commitId: string) => Promise<void>;
   /** 反转提交（合并提交解释性拦截；冲突进 operation=revert 流程） */
@@ -524,6 +531,16 @@ function pruneViews(set: (partial: Partial<RepoState>) => void, get: () => RepoS
   // 查看中的冲突文件已被解决 → 收起
   const cv = get().conflictView;
   if (cv && !(status?.unmerged ?? []).some((f) => f.path === cv.path)) set({ conflictView: null });
+  // 不再冲突的路径（已解决 / 操作结束）清掉选区，防止 rebase 后续提交同名文件误用旧选区
+  const choices = get().conflictChoices;
+  const stale = Object.keys(choices).filter(
+    (p) => !(status?.unmerged ?? []).some((f) => f.path === p),
+  );
+  if (stale.length > 0) {
+    const next = { ...choices };
+    for (const p of stale) delete next[p];
+    set({ conflictChoices: next });
+  }
 }
 
 /** 一轮全量刷新：日志首页 + status / summary / stash / remotes / refs / identity */
@@ -652,6 +669,8 @@ export const useRepo = create<RepoState>((set, get) => ({
   stashes: [],
   stashView: null,
   conflictView: null,
+  conflictChoices: {},
+  conflictDialogOpen: false,
   compare: null,
 
   openDialog: (desc) => set({ dialog: desc }),
@@ -1140,7 +1159,8 @@ export const useRepo = create<RepoState>((set, get) => ({
     });
     await get().refresh();
     // 失败时不要把冲突视图关掉：操作还在进行，用户得能接着处理
-    if (ok || get().status?.operation !== "rebase") set({ conflictView: null });
+    if (ok || get().status?.operation !== "rebase")
+      set({ conflictView: null, conflictDialogOpen: false, conflictChoices: {} });
   },
 
   // ── 工单 08：与 HEAD 比较 ─────────────────────────────────────────────────
@@ -1266,6 +1286,8 @@ export const useRepo = create<RepoState>((set, get) => ({
         stashes: [],
         stashView: null,
         conflictView: null,
+        conflictChoices: {},
+        conflictDialogOpen: false,
         compare: null,
         // 换仓库即清抑制窗口：上一个仓库的写操作绝不能压掉新仓库的第一轮 watcher 刷新
         lastWriteAt: 0,
@@ -1315,6 +1337,8 @@ export const useRepo = create<RepoState>((set, get) => ({
       stashes: [],
       stashView: null,
       conflictView: null,
+      conflictChoices: {},
+      conflictDialogOpen: false,
       compare: null,
       lastWriteAt: 0,
     }),
@@ -1684,6 +1708,8 @@ export const useRepo = create<RepoState>((set, get) => ({
     await runWrite(set, get, "中止操作…", "已中止操作，仓库恢复到操作前", async () => {
       await ipc.abortOperation(op);
     });
+    // 操作结束：冲突视图、放大弹窗与选区一并清掉
+    set({ conflictView: null, conflictDialogOpen: false, conflictChoices: {} });
   },
 
   stashFlow: () => {
@@ -1767,12 +1793,8 @@ export const useRepo = create<RepoState>((set, get) => ({
   // ── 冲突解决视图（二阶段票 02；ui-spec §4 安全模型沿用） ──
 
   openConflict: async (path) => {
-    const cur = get().conflictView;
-    if (cur?.path === path) {
-      set({ conflictView: null });
-      return;
-    }
-    set({ conflictView: { path, versions: null, result: null, loading: true } });
+    // 冲突解决统一用放大弹窗（右栏太窄放不下三栏视图）：点击即打开并加载三方内容
+    set({ conflictView: { path, versions: null, result: null, loading: true }, conflictDialogOpen: true });
     try {
       const [versions, result] = await Promise.all([
         ipc.conflictVersions(path),
@@ -1797,8 +1819,9 @@ export const useRepo = create<RepoState>((set, get) => ({
         await ipc.resolveTake(path, ours);
       },
     );
-    // 文件已解决 → 收起视图（refresh 已修剪，这里直接关）
-    if (!get().status?.unmerged.some((f) => f.path === path)) set({ conflictView: null });
+    // 文件已解决 → 收起视图与放大弹窗（refresh 已修剪，这里直接关）
+    if (!get().status?.unmerged.some((f) => f.path === path))
+      set({ conflictView: null, conflictDialogOpen: false });
   },
 
   markResolvedFlow: async (path) => {
@@ -1825,7 +1848,8 @@ export const useRepo = create<RepoState>((set, get) => ({
       return;
     }
     await doResolve();
-    if (!get().status?.unmerged.some((f) => f.path === path)) set({ conflictView: null });
+    if (!get().status?.unmerged.some((f) => f.path === path))
+      set({ conflictView: null, conflictDialogOpen: false });
   },
 
   continueOperationFlow: async () => {
@@ -1836,10 +1860,11 @@ export const useRepo = create<RepoState>((set, get) => ({
       return;
     }
     const label = OPERATION_LABEL[op].cont;
-    await runWrite(set, get, `${label}…`, `${label}完成`, async () => {
+    const ok = await runWrite(set, get, `${label}…`, `${label}完成`, async () => {
       await ipc.continueOperation(op);
     });
-    set({ conflictView: null });
+    // 失败时保持视图：操作还在进行，用户得能接着处理
+    if (ok) set({ conflictView: null, conflictDialogOpen: false, conflictChoices: {} });
   },
 
   openConflictInEditor: async (path) => {
@@ -1850,28 +1875,31 @@ export const useRepo = create<RepoState>((set, get) => ({
     }
   },
 
-  applyConflictBlock: async (path, blockIndex, side) => {
+  chooseConflictSide: async (path, regionIndex, choice) => {
     if (get().writeBusy) {
       get().pushToast("err", "有操作正在进行中，请稍候");
       return;
     }
-    // 以视图中的工作区结果为基准拼装，写回后同步刷新视图内容
-    const base = get().conflictView?.path === path ? get().conflictView?.result : null;
-    if (base === null || base === undefined) return;
-    const next = applyBlockChoice(base, blockIndex, side);
-    if (next === base) {
-      get().pushToast("err", "冲突处理失败：标记结构异常或块已不存在");
-      return;
-    }
+    const cv = get().conflictView;
+    if (!cv || cv.path !== path || !cv.versions) return;
+    // 记录选区 → 按三方合并模型重拼完整结果 → 写回工作区（不 add）
+    const file = merge3(cv.versions.base, cv.versions.ours, cv.versions.theirs);
+    const prev = get().conflictChoices[path] ?? {};
+    const nextChoices = { ...prev, [regionIndex]: choice };
+    const next = buildMergedContent(file, nextChoices);
+    set({ conflictChoices: { ...get().conflictChoices, [path]: nextChoices } });
     try {
-      // 写回工作区文件（不 add）；走后端守卫路径
       await ipc.writeWorktreeFile(path, next);
       if (get().conflictView?.path === path)
         set({ conflictView: { ...get().conflictView!, result: next } });
     } catch (e) {
+      // 写失败时回滚选区，保持选区与磁盘一致
+      set({ conflictChoices: { ...get().conflictChoices, [path]: prev } });
       get().pushToast("err", await errText(e));
     }
   },
+
+  closeConflictDialog: () => set({ conflictDialogOpen: false, conflictView: null }),
 
   cherryPickFlow: async (commitId) => {
     if (get().writeBusy) {

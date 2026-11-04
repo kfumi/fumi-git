@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyBlockChoice, parseConflictBlocks } from "./conflict";
+import { parseConflictBlocks } from "./conflict";
 
 const content = [
   "header",
@@ -38,13 +38,12 @@ describe("parseConflictBlocks", () => {
     expect(blocks[0].oursLines).toEqual(["ours" + CR]);
   });
 
-  it("空块（两侧都无内容）解析与取舍", () => {
+  it("空块（两侧都无内容）解析", () => {
     const LF = String.fromCharCode(10);
     const empty = ["a", "<<<<<<< HEAD", "=======", ">>>>>>> f", "b"].join(LF) + LF;
     const { blocks } = parseConflictBlocks(empty);
     expect(blocks[0].oursLines).toEqual([]);
-    expect(applyBlockChoice(empty, 0, "theirs")).toBe("a" + LF + "b" + LF);
-    expect(applyBlockChoice(empty, 0, "ours")).toBe("a" + LF + "b" + LF);
+    expect(blocks[0].theirsLines).toEqual([]);
   });
 
   it("无标记 / 标记不配对：blocks 为空或 wellFormed=false", () => {
@@ -52,33 +51,5 @@ describe("parseConflictBlocks", () => {
     const broken = ["<<<<<<< HEAD", "ours", "footer"].join("\n");
     const r = parseConflictBlocks(broken);
     expect(r.wellFormed).toBe(false);
-  });
-});
-
-describe("applyBlockChoice", () => {
-  it("选中块替换为所选一侧，其余块原样保留", () => {
-    const out = applyBlockChoice(content, 0, "theirs");
-    expect(out).toContain("theirs 1");
-    expect(out).not.toContain("ours 1");
-    expect(out).toContain("ours B"); // 第二块未动
-    expect(out).toContain("<<<<<<< HEAD"); // 标记仍在
-    expect(out.startsWith("header\n")).toBe(true);
-    expect(out.endsWith("footer")).toBe(true);
-  });
-
-  it("逐块解决：全部选择后不再有标记（每解决一块，剩余块索引前移）", () => {
-    const step1 = applyBlockChoice(content, 0, "ours");
-    expect(step1).toContain("ours 1\nours 2");
-    expect(step1).not.toContain("theirs 1");
-    // 第一块已解决，原第二块现在只剩一个块（索引 0）
-    const step2 = applyBlockChoice(step1, 0, "theirs");
-    expect(step2).not.toContain("<<<<<<<");
-    expect(step2).toContain("ours 1\nours 2\nmiddle\ntheirs B");
-  });
-
-  it("结尾换行保持原样；越界/非法输入返回原文", () => {
-    expect(applyBlockChoice(content + "\n", 0, "ours").endsWith("\n")).toBe(true);
-    expect(applyBlockChoice(content, 9, "ours")).toBe(content);
-    expect(applyBlockChoice("<<<<<<< HEAD\nbroken", 0, "ours")).toBe("<<<<<<< HEAD\nbroken");
   });
 });

@@ -1096,7 +1096,7 @@ describe("冲突解决视图与逐块取舍（二阶段票 02/03）", () => {
     });
   };
 
-  it("openConflict 拉取三方与结果；再次点击收起", async () => {
+  it("openConflict 拉取三方与结果并打开弹窗；再次点击保持打开", async () => {
     withConflict();
     (ipc.readWorktreeFile as ReturnType<typeof vi.fn>).mockResolvedValue("<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feat\n");
     await useRepo.getState().openConflict("a.txt");
@@ -1104,8 +1104,10 @@ describe("冲突解决视图与逐块取舍（二阶段票 02/03）", () => {
       path: "a.txt",
       result: expect.stringContaining("<<<<<<<"),
     });
+    expect(useRepo.getState().conflictDialogOpen).toBe(true);
     await useRepo.getState().openConflict("a.txt");
-    expect(useRepo.getState().conflictView).toBeNull();
+    expect(useRepo.getState().conflictView).toMatchObject({ path: "a.txt" });
+    expect(useRepo.getState().conflictDialogOpen).toBe(true);
   });
 
   it("resolveTakeFlow 后文件已解决 → 视图收起", async () => {
@@ -1168,19 +1170,20 @@ describe("冲突解决视图与逐块取舍（二阶段票 02/03）", () => {
     expect(ipc.continueOperation).toHaveBeenCalledWith("cherry-pick");
   });
 
-  it("applyConflictBlock：拼装写回并刷新视图内容", async () => {
+  it("chooseConflictSide：按三方合并模型重拼写回并刷新视图内容", async () => {
     withConflict();
     useRepo.setState({
       conflictView: {
         path: "a.txt",
-        versions: null,
+        versions: { base: "h\nb\ntail\n", ours: "h\nours\ntail\n", theirs: "h\ntheirs\ntail\n" },
         result: "h\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> f\ntail\n",
         loading: false,
       },
     });
-    await useRepo.getState().applyConflictBlock("a.txt", 0, "theirs");
+    await useRepo.getState().chooseConflictSide("a.txt", 0, "theirs");
     expect(ipc.writeWorktreeFile).toHaveBeenCalledWith("a.txt", "h\ntheirs\ntail\n");
     expect(useRepo.getState().conflictView?.result).toBe("h\ntheirs\ntail\n");
+    expect(useRepo.getState().conflictChoices["a.txt"]).toEqual({ 0: "theirs" });
   });
 });
 
