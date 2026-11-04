@@ -361,8 +361,11 @@ pub async fn continue_operation(
 }
 
 #[tauri::command]
-pub fn open_file_in_editor(path: String) -> Result<(), GitError> {
-    tauri_plugin_opener::open_path(&path, None::<&str>)
+pub fn open_file_in_editor(state: State<'_, AppState>, path: String) -> Result<(), GitError> {
+    // 前端传的是仓库相对路径；opener 会把相对路径按应用工作目录解析，必须先拼成绝对路径
+    let repo = active_repo(&state)?;
+    let abs = git::worktree_path(&repo, &path)?;
+    tauri_plugin_opener::open_path(&abs, None::<&str>)
         .map_err(|e| GitError::Io(e.to_string()))
 }
 

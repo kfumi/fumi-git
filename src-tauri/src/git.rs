@@ -1205,6 +1205,12 @@ fn validate_repo_path(path: &str) -> GitResult<String> {
     Ok(path.to_string())
 }
 
+/// 仓库相对路径 → 工作区绝对路径（「编辑器打开」等需要绝对路径的场景）。
+pub fn worktree_path(repo: &GitRepo, path: &str) -> GitResult<std::path::PathBuf> {
+    let path = validate_repo_path(path)?;
+    Ok(repo.root.join(&path))
+}
+
 /// 选边解决：整个文件采用我方/对方版本（checkout --ours/--theirs 后 add 标记已解决）。
 pub fn resolve_take(repo: &GitRepo, path: &str, ours: bool) -> GitResult<()> {
     let path = validate_repo_path(path)?;
@@ -2781,6 +2787,11 @@ mod tests {
             read_worktree_file(&r, "no-such.txt"),
             Err(GitError::CommandFailed(m)) if m.contains("文件不存在")
         ));
+
+        // worktree_path：仓库相对路径 → 工作区绝对路径（编辑器打开用），同样走穿越守卫
+        assert_eq!(worktree_path(&r, "f.txt").unwrap(), r.root.join("f.txt"));
+        assert!(matches!(worktree_path(&r, "../escape"), Err(GitError::CommandFailed(_))));
+        assert!(matches!(worktree_path(&r, "/abs.txt"), Err(GitError::CommandFailed(_))));
 
         // 选边（对方）单文件场景
         let t2 = repo();
