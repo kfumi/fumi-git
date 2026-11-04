@@ -4,10 +4,12 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { GitCommitHorizontal } from "lucide-react";
 import {
   computeGraph,
-  edgeCurve,
   graphWidth,
   laneX,
+  pathCurve,
   windowCols,
+  GRAPH_PALETTE,
+  GRAPH_PALETTE_LIGHT,
   LINE_ALPHA,
   LINE_ALPHA_LIGHT,
   LINE_W,
@@ -76,25 +78,28 @@ function CanvasGraph({
     const firstRow = Math.max(0, Math.floor(scrollTop / ROW_H) - 2);
     const lastRow = Math.min(rowCount - 1, Math.ceil((scrollTop + viewportH) / ROW_H) + 2);
 
-    // 连线：深色 55% / 浅色 90%，2px。长边走「肘部 + 垂直直线」两段，
-    // 横移只在端点附近发生，不会跨几十行斜着拉过去。
+    // 连线：深色 55% / 浅色 90%，2px。branch-walk 的每条分支线最多一行高，
+    // 换道在行内完成；lockedFirst 决定肘部贴子提交还是贴父提交。
+    // 颜色走主题的 4 色循环：路径按分支色号，节点按列号（ZCode 规则）。
     const light = resolvedTheme === "light";
+    const palette = light ? GRAPH_PALETTE_LIGHT : GRAPH_PALETTE;
     ctx.lineWidth = LINE_W;
     ctx.globalAlpha = light ? LINE_ALPHA_LIGHT : LINE_ALPHA;
-    for (const e of graph.edges) {
-      if (e.r1 > lastRow || e.r2 < firstRow) continue;
-      const c = edgeCurve(laneX(e.l1), y(e.r1), laneX(e.l2), y(e.r2));
-      ctx.strokeStyle = e.color;
-      // 父提交被过滤掉 → 虚线 stub，表示历史在可见范围之外继续
-      ctx.setLineDash(e.pending ? [4, 4] : []);
+    for (const p of graph.paths) {
+      if (p.fromRow > lastRow || p.toRow < firstRow) continue;
+      const c = pathCurve(
+        laneX(p.fromLane),
+        y(p.fromRow),
+        laneX(p.toLane),
+        y(p.toRow),
+        p.lockedFirst,
+      );
+      ctx.strokeStyle = palette[p.colorIndex % palette.length];
       ctx.beginPath();
       ctx.moveTo(c.move[0], c.move[1]);
-      if (c.pre) ctx.lineTo(c.pre[0], c.pre[1]);
       ctx.bezierCurveTo(c.c1[0], c.c1[1], c.c2[0], c.c2[1], c.to[0], c.to[1]);
-      if (c.post) ctx.lineTo(c.post[0], c.post[1]);
       ctx.stroke();
     }
-    ctx.setLineDash([]);
     ctx.globalAlpha = 1;
 
     // 节点：列色实心 + 2px 页面底色描边，连线干净地止于节点外缘；
@@ -104,13 +109,14 @@ function CanvasGraph({
       if (!commit) continue;
       const node = graph.nodes.get(commit.id);
       if (!node) continue;
+      const color = palette[node.colorIndex % palette.length];
       const x = laneX(node.lane);
       const cy = y(row);
       const selected = commit.id === selectedId;
 
       ctx.beginPath();
       ctx.arc(x, cy, selected ? SELECTED_NODE_R : NODE_R, 0, Math.PI * 2);
-      ctx.fillStyle = node.color;
+      ctx.fillStyle = color;
       ctx.fill();
       ctx.strokeStyle = bg;
       ctx.lineWidth = NODE_STROKE;
@@ -120,7 +126,7 @@ function CanvasGraph({
         ctx.beginPath();
         ctx.arc(x, cy, SELECTED_RING_R, 0, Math.PI * 2);
         ctx.globalAlpha = light ? SELECTED_RING_ALPHA_LIGHT : SELECTED_RING_ALPHA;
-        ctx.strokeStyle = node.color;
+        ctx.strokeStyle = color;
         ctx.lineWidth = 1;
         ctx.stroke();
         ctx.globalAlpha = 1;
@@ -243,7 +249,7 @@ export function GraphList() {
     const first = Math.max(0, Math.floor(scrollTop / ROW_H) - 2 - 4);
     const last = Math.min(rowCount - 1, Math.ceil((scrollTop + viewportH) / ROW_H) + 2 + 4);
     if (viewportH <= 0 || last < first) return Math.max(1, graph.laneCount);
-    return windowCols(graph, first, last, (r) => rows[r]?.id);
+    return windowCols(graph, first, last);
   }, [graph, rows, scrollTop, viewportH]);
 
   const graphW = graphWidth(viewCols);

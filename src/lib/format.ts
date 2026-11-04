@@ -1,5 +1,7 @@
 // 展示格式化工具
-import { BRANCH_PALETTE } from "../graph/lane";
+
+/** 头像色板：与图谱的 4 色解耦，保留 6 色避免作者头像只剩 4 种颜色。 */
+const AVATAR_PALETTE = ["#FF8A30", "#4099FF", "#46BF72", "#B085F5", "#F2708A", "#3ECFB2"];
 
 export function relTime(unixSec: number): string {
   if (!unixSec) return "";
@@ -20,11 +22,11 @@ export function absTime(unixSec: number): string {
   return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-/** 头像底色与图谱分支色共用一个调色板（避免双份色板发散） */
+/** 头像底色：按名字哈希取 6 色板（与图谱的 4 色循环分开，避免头像色太少） */
 export function avatarColor(name: string): string {
   let h = 0;
   for (const ch of name) h = (h * 31 + ch.codePointAt(0)!) & 0x7fffffff;
-  return BRANCH_PALETTE[h % BRANCH_PALETTE.length];
+  return AVATAR_PALETTE[h % AVATAR_PALETTE.length];
 }
 
 export function shortHash(id: string): string {

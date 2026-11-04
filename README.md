@@ -44,7 +44,7 @@ FumiGit 的两条硬约束：
 
 ### 提交图谱
 
-- 全分支提交图谱（`--all`），lane 分配与即时回收，多分支仓库不膨胀
+- 全分支提交图谱（侧栏可见的本地/远程/标签 ref），lane 分配对齐 ZCode branch-walk（逐行连接槽、紧凑换列），多分支仓库不膨胀
 - 行内信息三列布局：提交信息 / 引用徽章（HEAD、远程分支、标签，最多 4 枚）/ 作者 · 相对时间 · 短 hash
 - 侧栏分支按 `feature/` 前缀折叠成文件夹，组内外排序，折叠状态持久化
 - 点击侧栏分支或标签：自动跳到历史 tab、选中 tip 提交、滚动到列表顶
@@ -89,7 +89,8 @@ FumiGit 的两条硬约束：
 React 19 前端
   src/components/     UI（Sidebar / GraphList / StagePanel / DiffView / ConflictView …）
   src/stores/repo.ts  zustand，唯一业务状态源
-  src/graph/lane.ts   图谱 lane 分配（纯函数，可测）
+  src/graph/layoutAlgorithm.ts  ZCode 式 branch-walk 布局（纯函数，可测）
+  src/graph/lane.ts   图谱适配层：节点 / 逐行 segment / 几何（纯函数）
   src/lib/ipc.ts      IPC 唯一出口，类型化封装
          │ invoke
          ▼
