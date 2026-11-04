@@ -585,18 +585,19 @@ function WorkRow({
     >
       <StatusBadge s={file.status} />
       <span
-        className="truncate text-dim"
+        className="min-w-0 truncate text-dim"
         title={file.old_path ? `${file.old_path} → ${file.path}` : file.path}
       >
         {file.path}
       </span>
-      {/* 悬停出现但始终占位（invisible→visible），避免出现/消失挤压路径文本造成行跳动 */}
+      {/* 悬停出现但始终占位（invisible→visible），避免出现/消失挤压路径文本造成行跳动；
+          紧跟文件名而非推到行尾——中栏很宽时行尾按钮与文件归属难以对上 */}
       <button
         onClick={(e) => {
           e.stopPropagation();
           onAction();
         }}
-        className="invisible ml-auto shrink-0 rounded px-1 py-0.5 text-[0.65625rem] text-faint transition-colors group-hover:visible hover:text-accent-ink"
+        className="invisible shrink-0 rounded px-1 py-0.5 text-[0.65625rem] text-faint transition-colors group-hover:visible hover:text-accent-ink"
       >
         {actionLabel}
       </button>
@@ -646,13 +647,14 @@ function GroupLabel({
         <button
           onClick={onToggle}
           aria-expanded={!collapsed}
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-left transition-colors hover:text-ink"
+          className="flex min-w-0 items-center gap-1.5 text-left transition-colors hover:text-ink"
         >
           {labelArea}
         </button>
       ) : (
-        <span className="flex min-w-0 flex-1 items-center gap-1.5">{labelArea}</span>
+        <span className="flex min-w-0 items-center gap-1.5">{labelArea}</span>
       )}
+      {/* 批量动作紧跟分组名/计数，不再被 flex-1 推到组头行尾 */}
       {actionLabel && onAction && (
         <button
           onClick={(e) => {
@@ -665,6 +667,7 @@ function GroupLabel({
           {actionLabel}
         </button>
       )}
+      <span className="flex-1" aria-hidden />
     </div>
   );
 }
