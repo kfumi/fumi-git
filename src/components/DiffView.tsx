@@ -46,29 +46,38 @@ export function parsePatch(patch: string): DiffLine[] {
 }
 
 const KIND_CLASS: Record<DiffLine["kind"], string> = {
-  add: "bg-add-bg text-add",
-  del: "bg-del-bg text-del",
-  ctx: "",
-  hunk: "bg-accent-soft text-[0.65625rem] text-accent-ink",
-  meta: "text-faint italic",
+  add: "border-l-add/70 bg-add-bg text-add",
+  del: "border-l-del/70 bg-del-bg text-del",
+  ctx: "border-l-transparent",
+  hunk: "border-l-transparent bg-accent-soft text-accent-ink",
+  meta: "border-l-transparent text-faint italic",
 };
 
 export function DiffView({ patch }: { patch: string }) {
   const lines = useMemo(() => parsePatch(patch), [patch]);
   return (
-    <div className="select-text overflow-x-auto rounded-lg font-mono text-[0.71875rem] leading-[1.65]">
-      <div className="w-fit min-w-full">
-        {lines.map((l, i) => (
-          <div key={i} className={'flex whitespace-pre ' + KIND_CLASS[l.kind]}>
-            <span className="tnum w-11 shrink-0 select-none pr-2.5 text-right text-[0.65625rem] text-faint opacity-65">
-              {l.oldNo ?? ""}
-            </span>
-            <span className="tnum w-11 shrink-0 select-none pr-2.5 text-right text-[0.65625rem] text-faint opacity-65">
-              {l.newNo ?? ""}
-            </span>
-            <span className="pr-3">{l.text}</span>
-          </div>
-        ))}
+    <div className="select-text overflow-hidden rounded-lg border border-brd-soft bg-panel2/40 font-mono text-[0.6875rem] leading-[1.7]">
+      <div className="w-fit min-w-full overflow-x-auto">
+        {lines.map((l, i) =>
+          l.kind === "hunk" ? (
+            <div
+              key={i}
+              className="whitespace-pre border-y border-brd-soft bg-accent-soft px-3 py-0.5 text-[0.625rem] text-accent-ink"
+            >
+              {l.text}
+            </div>
+          ) : (
+            <div key={i} className={"flex whitespace-pre border-l-2 " + KIND_CLASS[l.kind]}>
+              <span className="tnum w-9 shrink-0 select-none border-r border-brd-soft/70 bg-panel2/60 pr-1.5 text-right text-[0.625rem] text-faint opacity-70">
+                {l.oldNo ?? ""}
+              </span>
+              <span className="tnum w-9 shrink-0 select-none border-r border-brd-soft/70 bg-panel2/60 pr-1.5 text-right text-[0.625rem] text-faint opacity-70">
+                {l.newNo ?? ""}
+              </span>
+              <span className="pl-2 pr-4">{l.text}</span>
+            </div>
+          ),
+        )}
       </div>
     </div>
   );

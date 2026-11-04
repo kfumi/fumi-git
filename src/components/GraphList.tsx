@@ -290,71 +290,89 @@ export function GraphList() {
   };
 
   return (
-    <div
-      ref={scrollRef}
-      className="relative h-full min-h-0 overflow-y-auto outline-none"
-      tabIndex={0}
-      onScroll={onScroll}
-      onKeyDown={onKeyDown}
-      aria-label="提交图谱"
-    >
-      <CanvasGraph
-        graph={graph}
-        rows={rows}
-        scrollTop={scrollTop}
-        viewportH={viewportH}
-        cols={viewCols}
-        selectedId={selectedId}
-      />
+    <div className="flex h-full min-h-0 flex-col">
+      {/* 表头：给图谱右侧的三列数据一个「表」的骨架，密度更专业 */}
       <div
-        style={{
-          height: virtualizer.getTotalSize(),
-          marginTop: -Math.max(viewportH, 1),
-          position: "relative",
-          zIndex: 1,
-        }}
+        className="relative flex h-7 shrink-0 items-center border-b border-brd-soft bg-panel pr-3.5 text-[0.625rem] tracking-[0.12em] text-faint"
+        style={{ paddingLeft: graphW + 16 }}
+        aria-hidden
       >
-        {virtualizer.getVirtualItems().map((vi) => (
-          <CommitRow
-            key={rows[vi.index].id}
-            commit={rows[vi.index]}
-            selected={rows[vi.index].id === selectedId}
-            top={vi.start}
-            graphW={graphW}
-            onSelect={() => select(rows[vi.index].id)}
-            onContextMenu={(e) => openCommitMenu(e, rows[vi.index])}
-          />
-        ))}
-      </div>
-      {commitMenu && (
-        <ContextMenu
-          x={commitMenu.x}
-          y={commitMenu.y}
-          items={buildCommitMenu(commitMenu.target, menuActions)}
-          onClose={() => setCommitMenu(null)}
-        />
-      )}
-      {rows.length === 0 && (
-        <div className="pointer-events-none absolute inset-x-0 top-1/2 flex -translate-y-1/2 flex-col items-center gap-2 text-center text-faint">
-          <GitCommitHorizontal size={22} strokeWidth={1.5} aria-hidden />
-          <span className="text-xs">
-            {/* 空态要能区分「筛选筛没了」与「仓库真的空」，前者给一键清除筛选 */}
-            {logFilterActive(logFilter)
-              ? "当前筛选下没有提交"
-              : filter
-                ? "没有匹配的提交"
-                : "这个仓库还没有提交"}
-          </span>
-          {logFilterActive(logFilter) && (
-            <button
-              onClick={() => void resetLogFilters()}
-              className="pointer-events-auto rounded-md border border-brd bg-panel2 px-2 py-1 text-[11.5px] text-dim transition-colors hover:text-ink"
-            >
-              清除筛选
-            </button>
-          )}
+        <span className="absolute left-3 top-1/2 -translate-y-1/2">图谱</span>
+        <div className="grid w-full grid-cols-[1fr_76px_112px_56px] items-center gap-[10px]">
+          <span>提交</span>
+          <span>作者</span>
+          <span className="text-right">时间</span>
+          <span className="text-right">哈希</span>
         </div>
-      )}
+      </div>
+      <div
+        ref={scrollRef}
+        className="relative min-h-0 flex-1 overflow-y-auto outline-none"
+        tabIndex={0}
+        onScroll={onScroll}
+        onKeyDown={onKeyDown}
+        aria-label="提交图谱"
+      >
+        <CanvasGraph
+          graph={graph}
+          rows={rows}
+          scrollTop={scrollTop}
+          viewportH={viewportH}
+          cols={viewCols}
+          selectedId={selectedId}
+        />
+        <div
+          style={{
+            height: virtualizer.getTotalSize(),
+            marginTop: -Math.max(viewportH, 1),
+            position: "relative",
+            zIndex: 1,
+          }}
+        >
+          {virtualizer.getVirtualItems().map((vi) => (
+            <CommitRow
+              key={rows[vi.index].id}
+              commit={rows[vi.index]}
+              selected={rows[vi.index].id === selectedId}
+              top={vi.start}
+              graphW={graphW}
+              onSelect={() => select(rows[vi.index].id)}
+              onContextMenu={(e) => openCommitMenu(e, rows[vi.index])}
+            />
+          ))}
+        </div>
+        {commitMenu && (
+          <ContextMenu
+            x={commitMenu.x}
+            y={commitMenu.y}
+            items={buildCommitMenu(commitMenu.target, menuActions)}
+            onClose={() => setCommitMenu(null)}
+          />
+        )}
+        {rows.length === 0 && (
+          <div className="pointer-events-none absolute inset-x-0 top-1/2 flex -translate-y-1/2 flex-col items-center gap-3 text-center text-faint">
+            <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-brd-soft bg-panel2">
+              <GitCommitHorizontal size={19} strokeWidth={1.5} aria-hidden />
+            </span>
+            <span className="text-xs">
+              {/* 空态要能区分「筛选筛没了」与「仓库真的空」，前者给一键清除筛选 */}
+              {logFilterActive(logFilter)
+                ? "当前筛选下没有提交"
+                : filter
+                  ? "没有匹配的提交"
+                  : "这个仓库还没有提交"}
+            </span>
+            {logFilterActive(logFilter) && (
+              <button
+                onClick={() => void resetLogFilters()}
+                className="pointer-events-auto rounded-md border border-brd bg-panel2 px-2.5 py-1 text-[11.5px] text-dim transition-colors hover:border-brd-strong hover:text-ink"
+              >
+                清除筛选
+              </button>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -374,20 +392,28 @@ function CommitRow({
   onSelect: () => void;
   onContextMenu?: (e: React.MouseEvent) => void;
 }) {
+  const tint = avatarColor(commit.author_name);
   return (
     <div
       onClick={onSelect}
       onContextMenu={onContextMenu}
       style={{ top, height: ROW_H, paddingLeft: graphW + 16 }}
       className={
-        "absolute left-0 right-0 grid cursor-pointer grid-cols-[1fr_76px_112px_56px] items-center gap-[10px] overflow-hidden pr-[14px] transition-colors " +
+        "absolute left-0 right-0 grid cursor-pointer grid-cols-[1fr_76px_112px_56px] items-center gap-[10px] overflow-hidden pr-3.5 transition-colors " +
         (selected ? "bg-sel-strong" : "hover:bg-hover")
       }
     >
+      {/* 选中行左缘朱砂细条：在图形画布的留白里，不与连线抢空间 */}
+      {selected && (
+        <span
+          aria-hidden
+          className="absolute bottom-2 left-0 top-2 w-[2px] rounded-full bg-accent"
+        />
+      )}
       {/* IDEA 式两行：主题独占一行；ref 徽章固定第二行（无引用时不占位，不再与标题互相挤压） */}
       <div className="min-w-0">
         {/* 行高用无单位比例（≈18px@13px 基准）：字号缩放时随字体等比，固定 px 会裁切 */}
-        <div className="truncate text-[0.8125rem] font-medium leading-[1.38]" title={commit.subject}>
+        <div className="truncate text-[0.8125rem] font-medium leading-[1.38] text-ink" title={commit.subject}>
           {commit.subject}
         </div>
         {commit.refs.length > 0 && (
@@ -397,23 +423,34 @@ function CommitRow({
         )}
       </div>
       <div
-        className="flex min-w-0 items-center gap-1.5 text-xs text-dim"
+        className="flex min-w-0 items-center gap-2 text-[0.71875rem] text-dim"
         title={commit.author_name}
       >
+        {/* 方角头像：低饱和小方块 + 同色描边，比纯色圆形安静，也更像数据列 */}
         <span
-          className="avatar flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full text-[0.625rem] font-semibold text-white"
-          style={{ background: avatarColor(commit.author_name) }}
+          className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] font-mono text-[0.59375rem] font-medium"
+          style={{
+            background: tint + "1f",
+            color: tint,
+            boxShadow: `inset 0 0 0 1px ${tint}33`,
+          }}
           aria-hidden
         >
           {commit.author_name.slice(0, 1)}
         </span>
         <span className="truncate">{commit.author_name}</span>
       </div>
-      <div className="tnum truncate text-right text-[0.71875rem] text-faint" title={relTime(commit.time)}>
+      <div
+        className="tnum truncate text-right font-mono text-[0.65625rem] text-faint"
+        title={relTime(commit.time)}
+      >
         {absTime(commit.time)}
       </div>
-      <div className="tnum truncate text-right font-mono text-[0.71875rem] text-faint" title={commit.id}>
-        {commit.short_id}
+      <div
+        className="tnum truncate text-right font-mono text-[0.65625rem] text-faint"
+        title={commit.id}
+      >
+        {commit.short_id.slice(0, 7)}
       </div>
     </div>
   );

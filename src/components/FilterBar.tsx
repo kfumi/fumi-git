@@ -138,14 +138,14 @@ function FilterButton({
       aria-haspopup="menu"
       // 窄窗口下允许收缩：标签截断，不许把搜索框挤出去
       className={
-        "flex h-7 min-w-0 shrink items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors " +
+        "flex h-8 min-w-0 shrink items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors " +
         (active
           ? "border-accent bg-accent-soft font-medium text-accent-ink"
-          : "border-brd bg-panel2 text-dim hover:text-ink")
+          : "border-brd bg-panel2 text-dim hover:border-brd-strong hover:text-ink")
       }
     >
       <span className="max-w-[160px] truncate">{label}</span>
-      <ChevronDown size={11} aria-hidden className="shrink-0 opacity-70" />
+      <ChevronDown size={10} aria-hidden className="shrink-0 opacity-70" />
     </button>
   );
 }

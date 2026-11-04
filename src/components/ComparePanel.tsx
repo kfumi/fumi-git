@@ -13,9 +13,9 @@ export function ComparePanel() {
     : `HEAD ↔ ${head.slice(0, 7)}`;
 
   return (
-    <div className="h-full min-h-0 overflow-y-auto bg-panel p-4">
-      <div className="mb-2.5 flex items-center gap-2 text-xs text-dim">
-        <span className="shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-medium text-accent-ink">
+    <div className="h-full min-h-0 overflow-y-auto bg-panel p-4 pt-5">
+      <div className="mb-3 flex items-center gap-2 pr-8 text-xs text-dim">
+        <span className="shrink-0 rounded-[4px] bg-accent-soft px-1.5 py-0.5 font-mono text-[0.5625rem] font-medium tracking-wide text-accent-ink">
           比较
         </span>
         <span className="truncate" title={title}>
@@ -32,7 +32,7 @@ export function ComparePanel() {
             </p>
           ) : (
             <>
-              <div className="mb-3 overflow-hidden rounded-lg border border-brd bg-panel2">
+              <div className="mb-3 overflow-hidden rounded-xl border border-brd bg-panel2/60">
                 {data.files.map((f) => (
                   <FileRow key={f.path + (f.old_path ?? "")} file={f} active={false} />
                 ))}

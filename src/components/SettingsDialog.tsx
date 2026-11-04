@@ -30,7 +30,7 @@ export function SettingsDialog() {
   if (!open) return null;
   return (
     <div
-      className="overlay-in fixed inset-0 z-[60] flex items-center justify-center bg-[rgba(0,0,0,0.45)]"
+      className="overlay-in fixed inset-0 z-[60] flex items-center justify-center bg-[var(--overlay)] backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-label="设置"
@@ -38,15 +38,15 @@ export function SettingsDialog() {
         if (e.target === e.currentTarget) close();
       }}
     >
-      <div className="dialog-in w-[420px] max-h-[70vh] overflow-y-auto rounded-[10px] border border-brd bg-panel shadow-card">
-        <header className="sticky top-0 z-10 flex items-center justify-between border-b border-brd-soft bg-panel px-5 py-3">
-          <h3 className="text-[0.8125rem] font-semibold">设置</h3>
+      <div className="dialog-in w-[440px] max-h-[76vh] overflow-y-auto rounded-[14px] border border-brd bg-panel shadow-card">
+        <header className="sticky top-0 z-10 flex items-center justify-between border-b border-brd bg-panel/95 px-5 py-3.5 backdrop-blur-sm">
+          <h3 className="text-[0.875rem] font-semibold tracking-[-0.01em]">设置</h3>
           <button
             onClick={close}
             aria-label="关闭设置"
-            className="rounded-md p-1 text-faint transition-colors hover:bg-hover hover:text-ink"
+            className="flex h-6 w-6 items-center justify-center rounded-md text-faint transition-colors hover:bg-hover hover:text-ink"
           >
-            <X size={13} aria-hidden />
+            <X size={14} aria-hidden />
           </button>
         </header>
 
@@ -77,17 +77,17 @@ function ThemeSection() {
   return (
     <section className="px-5 pb-1">
       <SectionTitle label="外观" />
-      <div className="flex gap-1 rounded-lg border border-brd bg-panel2 p-1">
+      <div className="flex gap-0.5 rounded-lg border border-brd bg-panel2 p-0.5">
         {(Object.keys(THEME_LABELS) as ThemeMode[]).map((m) => (
           <button
             key={m}
             onClick={() => setMode(m)}
             aria-pressed={mode === m}
             className={
-              "h-6 flex-1 rounded-md text-xs transition-colors " +
+              "h-7 flex-1 rounded-md text-xs transition-colors " +
               (mode === m
                 ? "bg-accent-soft font-medium text-accent-ink shadow-[inset_0_0_0_1px_var(--accent)]"
-                : "text-dim hover:text-ink")
+                : "text-dim hover:bg-hover hover:text-ink")
             }
           >
             {THEME_LABELS[m]}
@@ -104,7 +104,7 @@ function FontSection() {
   const setUiFont = useAppearance((s) => s.setUiFont);
   const setMonoFont = useAppearance((s) => s.setMonoFont);
   const selectCls =
-    "h-7 min-w-0 flex-1 rounded-lg border border-brd bg-panel2 px-2 text-xs text-ink outline-none transition-colors focus:border-accent";
+    "h-8 min-w-0 flex-1 rounded-lg border border-brd bg-panel2 px-2.5 text-xs text-ink outline-none transition-colors focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]";
   return (
     <section className="px-5 pb-1">
       <SectionTitle label="字体" />
@@ -137,7 +137,7 @@ function FontSection() {
         </select>
       </Row>
       {/* 预览：hash 用等宽、正文用界面字体，选中即换 */}
-      <div className="mt-1 rounded-lg bg-panel2 px-3 py-2 text-xs text-dim">
+      <div className="mt-2 rounded-lg border border-brd-soft bg-panel2 px-3 py-2.5 text-xs text-dim">
         提交图谱是主角 <span className="font-mono text-accent-ink">5d16d09</span> AaBb 与国
       </div>
     </section>

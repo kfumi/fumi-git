@@ -155,8 +155,10 @@ function RightPane() {
     content = workFile ? (
       <WorkDiffView />
     ) : (
-      <div className="flex h-full flex-col items-center justify-center gap-2 bg-panel text-faint">
-        <FileDiff size={22} strokeWidth={1.5} aria-hidden />
+      <div className="flex h-full flex-col items-center justify-center gap-3 bg-panel text-faint">
+        <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-brd-soft bg-panel2">
+          <FileDiff size={19} strokeWidth={1.5} aria-hidden />
+        </span>
         <span className="text-xs">点击左侧文件查看改动 diff</span>
       </div>
     );
@@ -177,13 +179,13 @@ function RightPane() {
   }
 
   return (
-    <div className="relative h-full">
+    <div className="pane-in relative h-full bg-panel">
       {content}
       <button
         onClick={() => closeRightPane()}
         title="关闭面板"
         aria-label="关闭面板"
-        className="absolute right-1.5 top-1.5 z-20 rounded-md bg-panel/80 p-1 text-faint outline-none transition-colors hover:bg-hover hover:text-ink"
+        className="absolute right-2 top-2 z-20 flex h-6 w-6 items-center justify-center rounded-md border border-transparent bg-panel/85 text-faint outline-none backdrop-blur transition-colors hover:border-brd hover:bg-panel2 hover:text-ink"
       >
         <X size={13} aria-hidden />
       </button>

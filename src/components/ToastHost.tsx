@@ -19,6 +19,12 @@ const ICON_COLOR: Record<Toast["kind"], string> = {
   busy: "text-dim animate-spin",
 };
 
+const EDGE: Record<Toast["kind"], string> = {
+  ok: "bg-ok",
+  err: "bg-bad",
+  busy: "bg-accent",
+};
+
 function ToastItem({ toast }: { toast: Toast }) {
   const dismiss = useRepo((s) => s.dismissToast);
   const [leaving, setLeaving] = useState(false);
@@ -51,10 +57,11 @@ function ToastItem({ toast }: { toast: Toast }) {
       onMouseLeave={resume}
       title={toast.text}
       className={
-        "pointer-events-auto flex w-full items-start gap-2.5 rounded-lg border border-brd bg-panel px-3 py-2.5 text-xs shadow-card " +
+        "pointer-events-auto relative flex w-full items-start gap-2.5 overflow-hidden rounded-[10px] border border-brd bg-panel/95 px-3 py-2.5 text-xs shadow-card backdrop-blur-md " +
         (leaving ? "toast-leave" : "toast-enter")
       }
     >
+      <span className={`absolute inset-y-0 left-0 w-[2px] ${EDGE[toast.kind]}`} aria-hidden />
       <Icon size={15} className={`mt-px shrink-0 ${ICON_COLOR[toast.kind]}`} aria-hidden />
       <span className="min-w-0 flex-1 break-words leading-relaxed text-ink line-clamp-3">
         {toast.text}

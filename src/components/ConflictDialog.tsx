@@ -23,7 +23,7 @@ export function ConflictDialog() {
   if (!open || !cv) return null;
   return (
     <div
-      className="overlay-in fixed inset-0 z-[60] flex items-center justify-center bg-[rgba(0,0,0,0.45)]"
+      className="overlay-in fixed inset-0 z-[60] flex items-center justify-center bg-[var(--overlay)] backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-label="冲突解决"
@@ -31,7 +31,7 @@ export function ConflictDialog() {
         if (e.target === e.currentTarget) close();
       }}
     >
-      <div className="dialog-in flex h-[min(820px,88vh)] w-[min(1200px,94vw)] flex-col overflow-hidden rounded-[10px] border border-brd bg-panel shadow-card">
+      <div className="dialog-in flex h-[min(820px,88vh)] w-[min(1200px,94vw)] flex-col overflow-hidden rounded-[14px] border border-brd bg-panel shadow-card">
         <ConflictHeaderBar />
         {cv.loading ? (
           <p className="p-4 text-xs text-faint">加载三方内容…</p>

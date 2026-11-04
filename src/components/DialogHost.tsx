@@ -65,20 +65,20 @@ function DialogPanel({ desc, onClose }: { desc: DialogDesc; onClose: () => void 
 
   return (
     <div
-      className="overlay-in fixed inset-0 z-40 flex items-center justify-center bg-[rgba(0,0,0,0.45)]"
+      className="overlay-in fixed inset-0 z-40 flex items-center justify-center bg-[var(--overlay)] backdrop-blur-[2px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="dialog-in max-h-[70vh] w-[380px] overflow-y-auto rounded-[10px] border border-brd bg-panel p-4 shadow-card">
-        <h3 className="text-[0.8125rem] font-semibold text-ink">{desc.title}</h3>
+      <div className="dialog-in max-h-[70vh] w-[400px] overflow-y-auto rounded-[14px] border border-brd bg-panel p-5 shadow-card">
+        <h3 className="text-[0.875rem] font-semibold tracking-[-0.01em] text-ink">{desc.title}</h3>
         {desc.message && (
           <p className="mt-2 text-xs leading-relaxed text-dim">{desc.message}</p>
         )}
         {desc.files && desc.files.length > 0 && (
-          <div className="mt-2 max-h-[40vh] overflow-y-auto rounded-lg border border-brd-soft bg-panel2 p-2">
+          <div className="mt-3 max-h-[40vh] overflow-y-auto rounded-lg border border-brd-soft bg-panel2 p-2.5">
             {desc.files.map((f) => (
-              <div key={f} className="truncate py-0.5 font-mono text-[0.71875rem] text-dim">
+              <div key={f} className="truncate py-1 font-mono text-[0.6875rem] text-dim">
                 {f}
               </div>
             ))}
@@ -94,7 +94,7 @@ function DialogPanel({ desc, onClose }: { desc: DialogDesc; onClose: () => void 
               setInputError(desc.input?.validate?.(e.target.value) ?? null);
             }}
             placeholder={desc.input.placeholder}
-            className="mt-2.5 h-8 w-full rounded-lg border border-brd bg-panel2 px-2.5 text-xs text-ink outline-none transition-colors placeholder:text-faint focus:border-accent"
+            className="mt-3 h-9 w-full rounded-lg border border-brd bg-panel2 px-3 text-xs text-ink outline-none transition-colors placeholder:text-faint focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
           />
         )}
         {desc.input?.multiline && (
@@ -108,7 +108,7 @@ function DialogPanel({ desc, onClose }: { desc: DialogDesc; onClose: () => void 
               setInputError(desc.input?.validate?.(e.target.value) ?? null);
             }}
             placeholder={desc.input.placeholder}
-            className="mt-2.5 w-full resize-y rounded-lg border border-brd bg-panel2 p-2.5 font-mono text-xs leading-relaxed text-ink outline-none transition-colors placeholder:text-faint focus:border-accent"
+            className="mt-3 w-full resize-y rounded-lg border border-brd bg-panel2 p-3 font-mono text-xs leading-relaxed text-ink outline-none transition-colors placeholder:text-faint focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]"
           />
         )}
         {desc.checkbox && (
@@ -123,9 +123,11 @@ function DialogPanel({ desc, onClose }: { desc: DialogDesc; onClose: () => void 
           </label>
         )}
         {error && (
-          <p className="mt-2 rounded-md bg-bad-soft px-2 py-1.5 text-xs text-bad">{error}</p>
+          <p className="mt-2.5 rounded-md border border-bad/20 bg-bad-soft px-2.5 py-2 text-xs leading-relaxed text-bad">
+            {error}
+          </p>
         )}
-        <div className="mt-3.5 flex flex-wrap items-center justify-end gap-2">
+        <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
           {desc.actions.map((a, i) => (
             <button
               key={i}

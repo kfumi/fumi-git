@@ -23,8 +23,10 @@ export function ConflictHeaderBar() {
   const closeConflictDialog = useRepo((s) => s.closeConflictDialog);
   if (!cv) return null;
   return (
-    <div className="flex h-8 shrink-0 items-center gap-2 border-b border-brd px-3">
-      <span className="rounded bg-bad/15 px-1.5 py-0.5 text-[0.625rem] font-medium text-bad">冲突</span>
+    <div className="etched flex h-10 shrink-0 items-center gap-2 border-b border-brd bg-panel px-3">
+      <span className="rounded-[4px] bg-bad-soft px-1.5 py-0.5 font-mono text-[0.5625rem] font-medium tracking-wide text-bad">
+        冲突
+      </span>
       <span className="truncate font-mono text-[0.6875rem]" title={cv.path}>
         {cv.path}
       </span>

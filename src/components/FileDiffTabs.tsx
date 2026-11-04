@@ -19,15 +19,15 @@ export function FileDiffTabs() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-panel">
-      <div className="flex h-8 shrink-0 items-stretch overflow-x-auto border-b border-brd">
+      <div className="flex h-9 shrink-0 items-stretch overflow-x-auto border-b border-brd bg-panel pr-8">
         {openFiles.map((path) => (
           <div
             key={path}
             className={
-              "flex shrink-0 items-center border-r border-brd-soft pl-2.5 pr-1 text-[0.6875rem] " +
+              "flex shrink-0 items-center border-r border-brd-soft pl-3 pr-1.5 text-[0.6875rem] transition-colors " +
               (path === active
                 ? "bg-panel2 text-ink shadow-[inset_0_2px_0_var(--accent)]"
-                : "text-faint hover:text-dim")
+                : "text-faint hover:bg-hover/50 hover:text-dim")
             }
           >
             <button
@@ -39,11 +39,11 @@ export function FileDiffTabs() {
             </button>
             <button
               onClick={() => closeDetailFile(path)}
-              className="ml-0.5 rounded p-0.5 transition-colors hover:bg-hover hover:text-ink"
+              className="ml-1 rounded-[4px] p-0.5 transition-colors hover:bg-hover hover:text-ink"
               aria-label={`关闭 ${path}`}
               title="关闭"
             >
-              <X size={10} aria-hidden />
+              <X size={11} aria-hidden />
             </button>
           </div>
         ))}
@@ -54,8 +54,10 @@ export function FileDiffTabs() {
         ) : active && detail.files.some((f) => f.path === active) ? (
           <DetailDiff detail={detail} selectedFile={active} />
         ) : (
-          <div className="flex h-full flex-col items-center justify-center gap-2 text-faint">
-            <FileDiff size={22} strokeWidth={1.5} aria-hidden />
+          <div className="flex h-full flex-col items-center justify-center gap-3 text-faint">
+            <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-brd-soft bg-panel2">
+              <FileDiff size={19} strokeWidth={1.5} aria-hidden />
+            </span>
             <span className="text-xs">点击上方文件查看 diff</span>
           </div>
         )}
@@ -74,11 +76,11 @@ export function WorkDiffView() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-panel">
-      <div className="flex h-8 shrink-0 items-center gap-2 border-b border-brd px-3">
+      <div className="etched flex h-10 shrink-0 items-center gap-2 border-b border-brd bg-panel py-0 pl-3 pr-9">
         <span
           className={
-            "rounded px-1.5 py-0.5 text-[0.625rem] font-medium " +
-            (workStaged ? "bg-ok/15 text-ok" : "bg-warn/15 text-warn")
+            "rounded-[4px] px-1.5 py-0.5 font-mono text-[0.5625rem] font-medium tracking-wide " +
+            (workStaged ? "bg-ok-soft text-ok" : "bg-warn-soft text-warn")
           }
         >
           {workStaged ? "已暂存" : "未暂存"}
@@ -109,8 +111,8 @@ export function StashDiffView() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-panel">
-      <div className="flex h-8 shrink-0 items-center gap-2 border-b border-brd px-3">
-        <span className="rounded bg-accent-soft px-1.5 py-0.5 text-[0.625rem] font-medium text-accent-ink">
+      <div className="etched flex h-10 shrink-0 items-center gap-2 border-b border-brd bg-panel py-0 pl-3 pr-9">
+        <span className="rounded-[4px] bg-accent-soft px-1.5 py-0.5 font-mono text-[0.5625rem] font-medium tracking-wide text-accent-ink">
           stash@{`{${stashView.index}}`}
         </span>
         <span className="truncate text-[0.6875rem] text-dim" title={entry?.message}>

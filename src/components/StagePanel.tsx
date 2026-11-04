@@ -10,11 +10,11 @@ import { RefChips } from "./RefChips";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 
 const ST_CLASS: Record<string, string> = {
-  M: "bg-warn/15 text-warn",
-  A: "bg-ok/15 text-ok",
-  D: "bg-bad/15 text-bad",
+  M: "bg-warn-soft text-warn",
+  A: "bg-ok-soft text-ok",
+  D: "bg-bad-soft text-bad",
   R: "bg-accent-soft text-accent-ink",
-  U: "bg-bad/20 text-bad",
+  U: "bg-bad-soft text-bad ring-1 ring-inset ring-bad/30",
 };
 
 /** 已暂存/未暂存整块折叠的持久化键（折叠的组名集合） */
@@ -32,7 +32,7 @@ function loadCollapsedGroups(): Set<string> {
 function StatusBadge({ s }: { s: string }) {
   return (
     <span
-      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded text-[0.59375rem] font-semibold leading-none ${ST_CLASS[s] ?? ""}`}
+      className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[4px] font-mono text-[0.59375rem] font-semibold leading-none ${ST_CLASS[s] ?? ""}`}
       title={{ M: "修改", A: "新增", D: "删除", R: "重命名", U: "冲突" }[s]}
       aria-label={`状态 ${s}`}
     >
@@ -48,52 +48,78 @@ export function CommitDetailPanel() {
   const openDetailFile = useRepo((s) => s.openDetailFile);
   if (!detail)
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 bg-panel text-faint">
-        {detailLoading ? (
-          <LoaderCircle size={22} className="animate-spin" strokeWidth={1.5} aria-hidden />
-        ) : (
-          <GitCommitHorizontal size={22} strokeWidth={1.5} aria-hidden />
-        )}
+      <div className="flex h-full flex-col items-center justify-center gap-3 bg-panel text-faint">
+        <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-brd-soft bg-panel2">
+          {detailLoading ? (
+            <LoaderCircle size={19} className="animate-spin" strokeWidth={1.5} aria-hidden />
+          ) : (
+            <GitCommitHorizontal size={19} strokeWidth={1.5} aria-hidden />
+          )}
+        </span>
         <span className="text-xs">{detailLoading ? "加载详情…" : "选择一个提交查看详情"}</span>
       </div>
     );
   const meta = detail.meta;
+  const tint = avatarColor(meta.author_name);
+  const totalAdd = detail.files.reduce((n, f) => n + (f.binary ? 0 : f.add), 0);
+  const totalDel = detail.files.reduce((n, f) => n + (f.binary ? 0 : f.del), 0);
   return (
     <div
       id="detail-panel"
       tabIndex={-1}
-      className="select-text h-full min-h-0 overflow-y-auto bg-panel p-4 outline-none"
+      className="select-text h-full min-h-0 overflow-y-auto bg-panel p-4 pt-5 outline-none"
     >
-      <h3 className="mb-2 text-sm font-semibold leading-relaxed">{meta.subject}</h3>
+      <h3 className="mb-2 pr-9 text-[0.875rem] font-semibold leading-snug tracking-[-0.01em]">
+        {meta.subject}
+      </h3>
       {detail.body && (
-        <p className="mb-2.5 whitespace-pre-wrap text-xs leading-relaxed text-dim">{detail.body}</p>
+        <p className="mb-3 whitespace-pre-wrap border-l-2 border-brd pl-2.5 text-xs leading-relaxed text-dim">
+          {detail.body}
+        </p>
       )}
-      <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-dim">
+      {/* 作者 / 时间 / 提交号做成一张紧凑的「规格卡」：信息密度高，但不散 */}
+      <div className="mb-3 flex items-center gap-2.5 rounded-lg border border-brd-soft bg-panel2/50 p-2.5">
         <span
-          className="avatar flex h-5 w-5 items-center justify-center rounded-full text-[0.625rem] font-semibold text-white"
-          style={{ background: avatarColor(meta.author_name) }}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] font-mono text-[0.6875rem] font-medium"
+          style={{
+            background: tint + "1f",
+            color: tint,
+            boxShadow: `inset 0 0 0 1px ${tint}33`,
+          }}
           aria-hidden
         >
           {meta.author_name.slice(0, 1)}
         </span>
-        <span>{meta.author_name}</span>
-        <span className="text-faint">·</span>
-        <span className="tnum" title={absTime(meta.time)}>
-          {absTime(meta.time)}
-        </span>
-        <span className="text-faint">·</span>
-        <span className="tnum font-mono text-[0.6875rem] text-faint">{meta.short_id}</span>
+        <div className="min-w-0">
+          <div className="truncate text-xs font-medium">{meta.author_name}</div>
+          <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[0.625rem] text-faint">
+            <span className="tnum" title={absTime(meta.time)}>
+              {absTime(meta.time)}
+            </span>
+            <span aria-hidden>·</span>
+            <span className="tnum" title={meta.id}>
+              {meta.short_id.slice(0, 7)}
+            </span>
+          </div>
+        </div>
       </div>
       <div className="mb-3 flex flex-wrap gap-1.5">
         <RefChips refs={meta.refs} />
       </div>
       {meta.parents.length > 1 && (
-        <p className="tnum mb-3 font-mono text-[0.6875rem] text-faint">
+        <p className="tnum mb-3 font-mono text-[0.65625rem] text-faint">
           父提交：{meta.parents.map((p) => p.slice(0, 7)).join("、")}
         </p>
       )}
 
-      <div className="overflow-hidden rounded-lg border border-brd bg-panel2">
+      <div className="mb-1.5 flex items-center justify-between text-[0.59375rem] tracking-[0.12em] text-faint">
+        <span>文件</span>
+        <span className="tnum font-mono tracking-normal">
+          {detail.files.length} 个 · <span className="text-ok">+{totalAdd}</span>{" "}
+          <span className="text-bad">−{totalDel}</span>
+        </span>
+      </div>
+      <div className="overflow-hidden rounded-xl border border-brd bg-panel2/60">
         {detail.files.map((f) => (
           <FileRow
             key={f.path + (f.old_path ?? "")}
@@ -120,19 +146,25 @@ export function FileRow({
     <div
       onClick={onClick}
       className={
-        "flex items-center gap-2 border-b border-brd-soft px-3 py-[7px] text-xs last:border-b-0 transition-colors " +
+        "relative flex h-8 items-center gap-2 border-b border-brd-soft px-3 text-xs transition-colors last:border-b-0 " +
         (onClick ? "cursor-pointer " : "") +
-        (active ? "bg-sel" : "hover:bg-hover")
+        (active ? "bg-sel-strong" : "hover:bg-hover")
       }
     >
+      {active && (
+        <span
+          aria-hidden
+          className="absolute bottom-1.5 left-0 top-1.5 w-[2px] rounded-full bg-accent"
+        />
+      )}
       <StatusBadge s={file.status} />
       {file.old_path && (
-        <span className="max-w-[30%] shrink-0 truncate font-mono text-[0.6875rem] text-faint line-through">
+        <span className="max-w-[30%] shrink-0 truncate font-mono text-[0.65625rem] text-faint line-through">
           {file.old_path}
         </span>
       )}
-      <span className="truncate font-mono text-[0.71875rem]">{file.path}</span>
-      <span className="tnum ml-auto shrink-0 text-[0.65625rem]">
+      <span className="truncate font-mono text-[0.6875rem]">{file.path}</span>
+      <span className="tnum ml-auto shrink-0 font-mono text-[0.625rem]">
         {file.binary ? (
           <span className="text-faint">二进制</span>
         ) : (
@@ -343,8 +375,10 @@ export function ChangesPanel() {
 
   if (!status)
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 bg-panel text-faint">
-        <LoaderCircle size={22} className="animate-spin" strokeWidth={1.5} aria-hidden />
+      <div className="flex h-full flex-col items-center justify-center gap-3 bg-panel text-faint">
+        <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-brd-soft bg-panel2">
+          <LoaderCircle size={19} className="animate-spin" strokeWidth={1.5} aria-hidden />
+        </span>
         <span className="text-xs">加载工作区…</span>
       </div>
     );
@@ -355,7 +389,8 @@ export function ChangesPanel() {
   return (
     <div className="flex h-full min-h-0 flex-col bg-panel">
       {status.operation && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-brd bg-warn-soft px-4 py-2 text-xs">
+        <div className="flex shrink-0 items-center gap-2 border-b border-warn/20 bg-warn-soft px-4 py-2 text-xs">
+          <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-warn" aria-hidden />
           <span className="font-medium text-warn">{OPERATION_LABEL[status.operation].progress}</span>
           {status.unmerged.length > 0 ? (
             <span className="text-dim">
@@ -389,17 +424,22 @@ export function ChangesPanel() {
           </button>
         </div>
       )}
-      <div className="flex shrink-0 items-center justify-between px-4 pb-1.5 pt-3">
-        <h4 className="text-[0.75rem] font-semibold text-ink">工作区</h4>
+      <div className="flex shrink-0 items-center justify-between border-b border-brd-soft px-4 py-2.5">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <h4 className="shrink-0 text-[0.75rem] font-semibold text-ink">工作区</h4>
+          <span className="truncate font-mono text-[0.625rem] text-faint">{status.branch}</span>
+        </div>
         {total > 0 && (
-          <span className="tnum rounded-full bg-panel2 px-2 py-0.5 text-[0.65625rem] text-dim">
-            {total} 个文件
+          <span className="tnum shrink-0 rounded-[4px] border border-brd bg-panel2 px-1.5 py-0.5 font-mono text-[0.59375rem] text-dim">
+            {total}
           </span>
         )}
       </div>
       {total === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 pb-16 text-faint">
-          <CircleCheck size={22} className="text-ok" aria-hidden />
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 pb-16 text-faint">
+          <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-ok/25 bg-ok-soft">
+            <CircleCheck size={19} className="text-ok" aria-hidden />
+          </span>
           <p className="text-xs">工作区是干净的</p>
         </div>
       ) : (
@@ -499,17 +539,25 @@ export function ChangesPanel() {
           onClose={() => setRowMenu(null)}
         />
       )}
-      <div className="shrink-0 border-t border-brd p-3">
-        <textarea
-          value={message}
-          onChange={(e) => setMessage(e.target.value)}
-          placeholder="提交信息（Ctrl+Enter 提交）"
-          className="h-14 w-full resize-none rounded-lg border border-brd bg-panel2 px-2.5 py-2 text-xs text-ink outline-none transition-colors placeholder:text-faint focus:border-accent"
-        />
-        <div className="mt-1.5 flex items-center">
+      <div className="shrink-0 border-t border-brd bg-panel px-3 pb-3 pt-2.5">
+        {/* 提交框做成一张「写」的卡片：标题行 + 无边框输入区，焦点由整卡描边承担 */}
+        <div className="overflow-hidden rounded-xl border border-brd bg-panel2/60 transition-colors focus-within:border-accent focus-within:shadow-[0_0_0_3px_var(--accent-soft)]">
+          <div className="flex items-center justify-between border-b border-brd-soft px-3 py-1.5 text-[0.59375rem] tracking-[0.12em] text-faint">
+            <span>{amend ? "修正提交信息" : "提交信息"}</span>
+            <span className="font-mono tracking-normal">{status.branch}</span>
+          </div>
+          <textarea
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            rows={3}
+            placeholder="描述这次改动…"
+            className="w-full resize-none bg-transparent px-3 py-2 text-xs leading-relaxed text-ink outline-none placeholder:text-faint"
+          />
+        </div>
+        <div className="mt-2 flex items-center gap-2">
           <label
             className={
-              "flex cursor-pointer items-center gap-1.5 text-[0.65625rem] transition-colors " +
+              "flex cursor-pointer items-center gap-1.5 text-[0.625rem] transition-colors " +
               (amend ? "text-accent-ink" : "text-faint hover:text-dim")
             }
           >
@@ -522,30 +570,36 @@ export function ChangesPanel() {
             修正上一次提交
           </label>
           {amend && (
-            <span className="ml-2 text-[0.65625rem] text-faint">已推送的提交修正后需强推</span>
+            <span className="truncate text-[0.59375rem] text-faint">已推送的提交修正后需强推</span>
           )}
         </div>
         <div className="mt-2 flex items-center gap-2">
           <button
             disabled={!canCommit || submitting}
             onClick={() => void doCommit()}
-            className="btn-primary"
+            className="btn-primary h-8 shrink-0 px-3"
           >
-            {submitting ? (
-              <LoaderCircle size={12} className="animate-spin" aria-hidden />
-            ) : (
-              <Check size={13} aria-hidden />
-            )}
-            {amend ? "修正上次提交" : `提交到 ${status.branch}`}
+            <span className="flex items-center gap-1.5">
+              {submitting ? (
+                <LoaderCircle size={12} className="animate-spin" aria-hidden />
+              ) : (
+                <Check size={13} aria-hidden />
+              )}
+              {amend ? "修正上次提交" : `提交到 ${status.branch}`}
+            </span>
+            <span className="flex items-center gap-0.5 font-mono text-[0.5625rem] font-normal text-white/65">
+              Ctrl
+              <span className="rounded-[3px] border border-white/20 bg-white/10 px-1">↵</span>
+            </span>
           </button>
-          <span className="tnum ml-auto text-[0.6875rem] text-faint">
-            {status.staged.length} 个已暂存
+          <span className="tnum ml-auto shrink-0 font-mono text-[0.59375rem] text-faint">
+            已暂存 {status.staged.length}
           </span>
           {total > 0 && !status.operation && (
             <button
               onClick={() => discardAllFlow()}
               title="丢弃全部工作区改动（不可恢复）"
-              className="text-[0.6875rem] text-bad transition-colors hover:opacity-80"
+              className="shrink-0 text-[0.625rem] text-bad transition-colors hover:opacity-75"
             >
               全部丢弃
             </button>
@@ -579,13 +633,19 @@ function WorkRow({
       onClick={onSelect}
       onContextMenu={onContextMenu}
       className={
-        "group flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors " +
-        (selected || active ? "bg-sel" : "hover:bg-hover")
+        "group relative flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-xs transition-colors " +
+        (selected || active ? "bg-sel-strong" : "hover:bg-hover")
       }
     >
+      {(selected || active) && (
+        <span
+          aria-hidden
+          className="absolute bottom-1.5 left-0 top-1.5 w-[2px] rounded-full bg-accent"
+        />
+      )}
       <StatusBadge s={file.status} />
       <span
-        className="min-w-0 truncate text-dim"
+        className="min-w-0 truncate font-mono text-[0.6875rem] text-dim"
         title={file.old_path ? `${file.old_path} → ${file.path}` : file.path}
       >
         {file.path}
@@ -638,11 +698,13 @@ function GroupLabel({
       )}
       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${color}`} aria-hidden />
       <span>{label}</span>
-      <span className="tnum text-faint">{count}</span>
+      <span className="tnum font-mono text-[0.59375rem] font-normal tracking-normal text-faint">
+        {count}
+      </span>
     </>
   );
   return (
-    <div className="group sticky top-0 z-10 flex items-center gap-1.5 bg-panel px-2 pb-1 pt-2 text-[0.6875rem] font-medium text-dim">
+    <div className="group sticky top-0 z-10 flex items-center gap-1.5 border-b border-brd-soft bg-panel/95 px-2 py-1.5 text-[0.625rem] font-semibold tracking-[0.08em] text-dim backdrop-blur-sm">
       {onToggle ? (
         <button
           onClick={onToggle}
@@ -662,7 +724,7 @@ function GroupLabel({
             onAction();
           }}
           title={actionLabel}
-          className="invisible shrink-0 rounded px-1 py-0.5 text-[0.65625rem] font-normal text-faint transition-colors group-hover:visible hover:text-accent-ink"
+          className="invisible shrink-0 rounded px-1 py-0.5 text-[0.59375rem] font-normal tracking-normal text-faint transition-colors group-hover:visible hover:text-accent-ink"
         >
           {actionLabel}
         </button>

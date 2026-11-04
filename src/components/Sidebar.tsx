@@ -243,6 +243,7 @@ export function Sidebar() {
       <SectionHeader
         className="pt-1"
         label="分支"
+        count={branches.size}
         open={sectionOpen("branches")}
         onToggle={() => toggleSection("branches")}
         action={
@@ -250,7 +251,7 @@ export function Sidebar() {
             title="新建分支"
             aria-label="新建分支"
             onClick={() => createBranchFlow()}
-            className="rounded p-1 text-faint transition-colors hover:bg-hover hover:text-ink"
+            className="flex h-5 w-5 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-accent-ink"
           >
             <Plus size={12} aria-hidden />
           </button>
@@ -266,7 +267,7 @@ export function Sidebar() {
                 if (head) void selectRefTip(head.id);
               }}
               title="分离 HEAD：点击定位该提交；写操作需先从此处新建分支"
-              className="flex w-full items-center gap-1.5 rounded-md px-2 py-[7px] text-left text-xs font-medium text-warn transition-colors hover:bg-hover"
+              className="flex h-7 w-full items-center gap-1.5 rounded-md border border-warn/20 bg-warn-soft px-2 text-left text-xs font-medium text-warn transition-colors hover:border-warn/35"
             >
               <GitBranch size={11} aria-hidden className="shrink-0" />
               <span className="truncate">HEAD（分离）→ {det.short}</span>
@@ -291,7 +292,7 @@ export function Sidebar() {
                 <button
                   onClick={() => toggleGroup(prefix)}
                   aria-expanded={open}
-                  className="flex w-full items-center gap-1.5 rounded-md px-2 py-[7px] text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
+                  className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
                 >
                   {open ? (
                     <ChevronDown size={11} aria-hidden className="shrink-0 text-faint" />
@@ -346,6 +347,7 @@ export function Sidebar() {
 
       <SectionHeader
         label="贮藏"
+        count={stashes.length}
         open={sectionOpen("stashes")}
         onToggle={() => toggleSection("stashes")}
         action={
@@ -353,7 +355,7 @@ export function Sidebar() {
             title="贮藏全部改动"
             aria-label="贮藏全部改动"
             onClick={() => stashFlow()}
-            className="rounded p-1 text-faint transition-colors hover:bg-hover hover:text-ink"
+            className="flex h-5 w-5 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-accent-ink"
           >
             <Plus size={12} aria-hidden />
           </button>
@@ -374,15 +376,21 @@ export function Sidebar() {
               }}
               title={e.message}
               className={
-                "flex w-full items-center gap-1.5 rounded-md px-2 py-[7px] text-left text-xs transition-colors " +
+                "relative flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs transition-colors " +
                 (stashView?.index === e.index
-                  ? "bg-sel text-ink"
+                  ? "bg-sel-strong text-ink"
                   : "text-dim hover:bg-hover hover:text-ink")
               }
             >
+              {stashView?.index === e.index && (
+                <span
+                  aria-hidden
+                  className="absolute left-0 top-1/2 h-3 w-[2px] -translate-y-1/2 rounded-full bg-accent"
+                />
+              )}
               <Archive size={11} aria-hidden className="shrink-0 text-faint" />
               <span className="truncate">{e.message}</span>
-              <span className="tnum ml-auto shrink-0 text-[0.625rem] text-faint">
+              <span className="tnum ml-auto shrink-0 font-mono text-[0.59375rem] text-faint">
                 {relTime(e.time)}
               </span>
             </button>
@@ -402,6 +410,7 @@ export function Sidebar() {
         <>
           <SectionHeader
             label="标签"
+            count={tagList.length}
             open={sectionOpen("tags")}
             onToggle={() => toggleSection("tags")}
           />
@@ -411,7 +420,7 @@ export function Sidebar() {
                 key={name}
                 onClick={() => void selectRefTip(tip)}
                 title={name + " → " + tip.slice(0, 7)}
-                className="flex w-full items-center gap-1.5 rounded-md px-2 py-[7px] text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
+                className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
               >
                 <Tag size={11} aria-hidden className="shrink-0 text-warn/80" />
                 <span className="truncate">{name}</span>
@@ -424,6 +433,7 @@ export function Sidebar() {
         <>
           <SectionHeader
             label="远程"
+            count={remoteRefs.size}
             open={sectionOpen("remotes")}
             onToggle={() => toggleSection("remotes")}
           />
@@ -439,7 +449,7 @@ export function Sidebar() {
                     onClick={() => toggleRemote(remote)}
                     aria-expanded={open}
                     title={remote}
-                    className="flex w-full items-center gap-1.5 rounded-md px-2 py-[7px] text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
+                    className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
                   >
                     {open ? (
                       <ChevronDown size={11} aria-hidden className="shrink-0 text-faint" />
@@ -460,7 +470,7 @@ export function Sidebar() {
                           onClick={() => void selectRefTip(id)}
                           onContextMenu={(e) => openRemoteMenu(e, remote, name, full)}
                           title={full + " → " + id.slice(0, 7)}
-                          className="flex w-full items-center gap-1.5 rounded-md py-[7px] pl-7 pr-2 text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
+                          className="flex h-7 w-full items-center gap-1.5 rounded-md py-0 pl-7 pr-2 text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
                         >
                           <Cloud size={11} aria-hidden className="shrink-0 text-faint" />
                           <span className="truncate">{label}</span>
@@ -477,7 +487,7 @@ export function Sidebar() {
                             onClick={() => toggleRemoteSub(subKey)}
                             aria-expanded={subOpen}
                             title={subKey}
-                            className="flex w-full items-center gap-1.5 rounded-md py-[7px] pl-7 pr-2 text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
+                            className="flex h-7 w-full items-center gap-1.5 rounded-md py-0 pl-7 pr-2 text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
                           >
                             {subOpen ? (
                               <ChevronDown size={11} aria-hidden className="shrink-0 text-faint" />
@@ -505,7 +515,7 @@ export function Sidebar() {
                                     openRemoteMenu(e, remote, prefix + "/" + rest, full)
                                   }
                                   title={full + " → " + id.slice(0, 7)}
-                                  className="flex w-full items-center gap-1.5 rounded-md py-[7px] pl-10 pr-2 text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
+                                  className="flex h-7 w-full items-center gap-1.5 rounded-md py-0 pl-10 pr-2 text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
                                 >
                                   <Cloud size={11} aria-hidden className="shrink-0 text-faint" />
                                   <span className="truncate">{rest}</span>
@@ -524,33 +534,40 @@ export function Sidebar() {
   );
 }
 
-// 顶层分区标题：chevron + 中文名，点击标题行切换折叠；action（+ 按钮）折叠时仍可用
+// 顶层分区标题：chevron + 中文名 + 计数，点击标题行切换折叠；action（+ 按钮）折叠时仍可用
 function SectionHeader({
   label,
+  count,
   open,
   onToggle,
   action,
   className = "pt-4",
 }: {
   label: string;
+  count?: number;
   open: boolean;
   onToggle: () => void;
   action?: React.ReactNode;
   className?: string;
 }) {
   return (
-    <div className={"flex items-center justify-between pr-1 pb-1.5 " + className}>
+    <div className={"flex items-center justify-between gap-1 pr-0.5 pb-1 " + className}>
       <button
         onClick={onToggle}
         aria-expanded={open}
-        className="flex min-w-0 items-center rounded-md px-0.5 transition-colors hover:bg-hover"
+        className="group flex min-w-0 items-center gap-1 rounded-md px-1 py-0.5 transition-colors hover:bg-hover"
       >
         {open ? (
-          <ChevronDown size={11} aria-hidden className="shrink-0 text-faint" />
+          <ChevronDown size={10} aria-hidden className="shrink-0 text-faint" />
         ) : (
-          <ChevronRight size={11} aria-hidden className="shrink-0 text-faint" />
+          <ChevronRight size={10} aria-hidden className="shrink-0 text-faint" />
         )}
         <span className="section-label">{label}</span>
+        {count !== undefined && count > 0 && (
+          <span className="tnum font-mono text-[0.5625rem] font-normal tracking-normal text-faint/75">
+            {count}
+          </span>
+        )}
       </button>
       {action}
     </div>
@@ -582,11 +599,25 @@ function BranchRow({
       onContextMenu={onContextMenu}
       title={fullName + " → " + tip.slice(0, 7)}
       className={
-        "flex w-full items-center gap-1.5 rounded-md py-[7px] pr-2 text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink " +
-        (indent ? "pl-7" : "pl-2")
+        "relative flex h-7 w-full items-center gap-1.5 rounded-md pr-2 text-left text-xs transition-colors " +
+        (indent ? "pl-7" : "pl-2") +
+        (current
+          ? " bg-accent-soft font-medium text-ink hover:bg-sel-strong"
+          : " text-dim hover:bg-hover hover:text-ink")
       }
     >
-      <GitBranch size={11} aria-hidden className="shrink-0 text-faint" />
+      {/* 当前分支：左缘朱砂细条 + 图标着色，比整行反白更安静 */}
+      {current && (
+        <span
+          aria-hidden
+          className="absolute left-0 top-1/2 h-3 w-[2px] -translate-y-1/2 rounded-full bg-accent"
+        />
+      )}
+      <GitBranch
+        size={11}
+        aria-hidden
+        className={"shrink-0 " + (current ? "text-accent-ink" : "text-faint")}
+      />
       <span className="truncate">
         {name}
         {current && summary?.upstream && (summary.ahead > 0 || summary.behind > 0) && (

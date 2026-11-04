@@ -262,7 +262,7 @@ export function Toolbar() {
   const detached = detachedHead(summary);
 
   return (
-    <div className="flex h-[42px] shrink-0 items-center gap-1.5 border-b border-brd bg-panel px-3">
+    <div className="etched flex h-[46px] shrink-0 items-center gap-1.5 border-b border-brd bg-panel px-3">
       <button
         onClick={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
@@ -270,10 +270,15 @@ export function Toolbar() {
         }}
         title={meta.path}
         aria-label="切换仓库"
-        className="flex h-7 items-center gap-1.5 rounded-lg px-1.5 text-[0.8125rem] font-semibold transition-colors hover:bg-hover"
+        className="flex h-8 items-center gap-2 rounded-lg pl-1 pr-2 text-[0.8125rem] font-semibold transition-colors hover:bg-hover"
       >
-        <span className="h-[7px] w-[7px] rounded-full bg-ok" aria-hidden />
-        {meta.name}
+        <span
+          className="flex h-[19px] w-[19px] items-center justify-center rounded-[5px] border border-brd bg-panel2"
+          aria-hidden
+        >
+          <span className="h-[6px] w-[6px] rounded-full bg-ok shadow-[0_0_0_3px_var(--ok-soft)]" />
+        </span>
+        <span className="min-w-0 max-w-[150px] truncate">{meta.name}</span>
         <ChevronDown
           size={11}
           aria-hidden
@@ -297,12 +302,19 @@ export function Toolbar() {
         title="切换分支"
         aria-label="切换分支"
         aria-haspopup="menu"
-        className="flex h-7 items-center gap-1.5 rounded-lg border border-brd bg-panel2 px-2.5 text-xs font-medium transition-colors hover:border-accent"
+        className={
+          "flex h-8 max-w-[260px] items-center gap-2 rounded-lg border bg-panel2 px-2.5 text-xs font-medium transition-colors " +
+          (branchPanel
+            ? "border-accent text-ink shadow-[0_0_0_3px_var(--accent-soft)]"
+            : "border-brd hover:border-brd-strong")
+        }
       >
-        <GitBranch size={11} className="shrink-0 text-accent-ink" aria-hidden />
-        {detached ? "HEAD（分离）" : (summary?.branch ?? meta.branch)}
+        <GitBranch size={12} className="shrink-0 text-accent-ink" aria-hidden />
+        <span className="min-w-0 truncate font-mono text-[0.71875rem]">
+          {detached ? "HEAD（分离）" : (summary?.branch ?? meta.branch)}
+        </span>
         {summary?.upstream && (summary.ahead > 0 || summary.behind > 0) && (
-          <span className="tnum flex items-center gap-1 text-[0.65625rem] font-normal">
+          <span className="tnum flex shrink-0 items-center gap-1.5 text-[0.65625rem] font-normal">
             {summary.ahead > 0 && (
               <span className="flex items-center text-ok">
                 <ArrowUp size={9} aria-hidden /> {summary.ahead}
@@ -338,73 +350,78 @@ export function Toolbar() {
           onClose={() => setRowMenu(null)}
         />
       )}
-      <button
-        disabled={busy !== null || detached !== null}
-        onClick={() => void run("pull")}
-        title={detached ? DETACHED_HINT : undefined}
-        className="btn-ghost disabled:opacity-50"
-      >
-        {busy === "pull" ? (
-          <LoaderCircle size={13} className="animate-spin" aria-hidden />
-        ) : (
-          <ArrowDownToLine size={13} aria-hidden />
-        )}
-        拉取
-      </button>
-      {/* 推送 = 分裂按钮：主体推上游，caret 选远程（多远程仓库需要） */}
-      <div className="relative flex items-center">
+      {/* 同步动作收进一枚分段控件：拉取 / 推送（分裂） / 抓取 视觉上同属一个动作组 */}
+      <div className="ml-1 flex h-8 shrink-0 items-center rounded-lg border border-brd bg-panel2 p-0.5">
         <button
           disabled={busy !== null || detached !== null}
-          onClick={() => void run("push")}
-          title={detached ? DETACHED_HINT : pushTarget ? `推送到 ${pushTarget}` : "推送（尚未建立上游关联）"}
-          className="btn-ghost rounded-r-none border-r border-brd-soft disabled:opacity-50"
+          onClick={() => void run("pull")}
+          title={detached ? DETACHED_HINT : undefined}
+          className="flex h-6 items-center gap-1.5 rounded-md px-2 text-xs text-dim transition-colors hover:bg-hover hover:text-ink disabled:opacity-40"
         >
-          {busy === "push" ? (
-            <LoaderCircle size={13} className="animate-spin" aria-hidden />
+          {busy === "pull" ? (
+            <LoaderCircle size={12} className="animate-spin" aria-hidden />
           ) : (
-            <ArrowUpFromLine size={13} aria-hidden />
+            <ArrowDownToLine size={12} aria-hidden />
           )}
-          推送
+          拉取
         </button>
+        <div className="mx-0.5 h-3.5 w-px shrink-0 bg-brd" aria-hidden />
+        {/* 推送 = 分裂按钮：主体推上游，caret 选远程（多远程仓库需要） */}
+        <div className="relative flex h-6 items-center">
+          <button
+            disabled={busy !== null || detached !== null}
+            onClick={() => void run("push")}
+            title={detached ? DETACHED_HINT : pushTarget ? `推送到 ${pushTarget}` : "推送（尚未建立上游关联）"}
+            className="flex h-6 items-center gap-1.5 rounded-l-md pl-2 pr-1.5 text-xs text-dim transition-colors hover:bg-hover hover:text-ink disabled:opacity-40"
+          >
+            {busy === "push" ? (
+              <LoaderCircle size={12} className="animate-spin" aria-hidden />
+            ) : (
+              <ArrowUpFromLine size={12} aria-hidden />
+            )}
+            推送
+          </button>
+          <button
+            disabled={busy !== null || remotes.length === 0 || detached !== null}
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              setPushMenu({ x: r.left, y: r.bottom + 4 });
+            }}
+            title={detached ? DETACHED_HINT : "选择推送目标远程"}
+            aria-label="选择推送目标远程"
+            className="flex h-6 w-5 items-center justify-center rounded-r-md text-faint transition-colors hover:bg-hover hover:text-ink disabled:opacity-40"
+          >
+            <ChevronDown size={10} aria-hidden />
+          </button>
+          {pushMenu && (
+            <ContextMenu
+              x={pushMenu.x}
+              y={pushMenu.y}
+              items={pushMenuItems()}
+              onClose={() => setPushMenu(null)}
+            />
+          )}
+        </div>
+        <div className="mx-0.5 h-3.5 w-px shrink-0 bg-brd" aria-hidden />
         <button
-          disabled={busy !== null || remotes.length === 0 || detached !== null}
-          onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect();
-            setPushMenu({ x: r.left, y: r.bottom + 4 });
-          }}
-          title={detached ? DETACHED_HINT : "选择推送目标远程"}
-          aria-label="选择推送目标远程"
-          className="btn-ghost icon-btn rounded-l-none pl-0 disabled:opacity-50"
+          disabled={busy !== null || detached !== null}
+          onClick={() => void run("fetch")}
+          title={detached ? DETACHED_HINT : undefined}
+          className="flex h-6 items-center gap-1.5 rounded-md px-2 text-xs text-dim transition-colors hover:bg-hover hover:text-ink disabled:opacity-40"
         >
-          <ChevronDown size={11} aria-hidden />
+          {busy === "fetch" ? (
+            <LoaderCircle size={12} className="animate-spin" aria-hidden />
+          ) : (
+            <Download size={12} aria-hidden />
+          )}
+          抓取
         </button>
-        {pushMenu && (
-          <ContextMenu
-            x={pushMenu.x}
-            y={pushMenu.y}
-            items={pushMenuItems()}
-            onClose={() => setPushMenu(null)}
-          />
-        )}
       </div>
-      <button
-        disabled={busy !== null || detached !== null}
-        onClick={() => void run("fetch")}
-        title={detached ? DETACHED_HINT : undefined}
-        className="btn-ghost disabled:opacity-50"
-      >
-        {busy === "fetch" ? (
-          <LoaderCircle size={13} className="animate-spin" aria-hidden />
-        ) : (
-          <Download size={13} aria-hidden />
-        )}
-        抓取
-      </button>
       {/* 图谱筛选与搜索同排：搜索过滤「已加载的」，筛选改「加载什么」 */}
       <div className="mx-1 h-4 w-px shrink-0 bg-brd-soft" aria-hidden />
       <FilterBar />
-      <div className="ml-auto flex h-7 min-w-[200px] items-center gap-1.5 rounded-lg border border-brd bg-panel2 px-2.5 text-xs text-faint transition-colors focus-within:border-accent">
-        <Search size={12} className="shrink-0" aria-hidden />
+      <div className="ml-auto flex h-8 min-w-[200px] max-w-[280px] flex-1 items-center gap-2 rounded-lg border border-brd bg-panel2 px-2.5 text-xs text-faint transition-all focus-within:border-accent focus-within:shadow-[0_0_0_3px_var(--accent-soft)]">
+        <Search size={12} className="shrink-0 opacity-80" aria-hidden />
         <input
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
@@ -422,6 +439,7 @@ export function Toolbar() {
           </button>
         )}
       </div>
+      <div className="mx-0.5 h-4 w-px shrink-0 bg-brd-soft" aria-hidden />
       <button
         className="btn-ghost icon-btn disabled:opacity-50"
         title="刷新"

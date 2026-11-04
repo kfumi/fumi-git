@@ -136,14 +136,22 @@ export function ContextMenu({
       role="menu"
       style={{ left: pos.x, top: pos.y, transformOrigin: origin, ...(width ? { width } : {}) }}
       onContextMenu={(e) => e.preventDefault()}
-      className="menu-in fixed z-50 max-h-[70vh] min-w-[150px] overflow-y-auto rounded-lg border border-brd bg-panel py-1 shadow-card"
+      className="menu-in fixed z-50 max-h-[70vh] min-w-[168px] overflow-y-auto rounded-[10px] border border-brd bg-panel py-1.5 shadow-card"
     >
       <div style={maxListH ? { maxHeight: maxListH, overflowY: "auto" } : undefined}>
         {items.map((item, i) =>
           isSeparator(item) ? (
-            <div key={i} role="separator" className="mx-2.5 my-1 h-px bg-brd-soft" />
+            <div
+              key={i}
+              role="separator"
+              className="mx-3 my-1.5 h-px bg-gradient-to-r from-transparent via-brd to-transparent"
+            />
           ) : isHeader(item) ? (
-            <div key={i} role="presentation" className="section-label px-2.5 pb-0.5 pt-1.5">
+            <div
+              key={i}
+              role="presentation"
+              className="section-label px-3 pb-1 pt-2 text-[0.59375rem]"
+            >
               {item.label}
             </div>
           ) : item.disabled ? (
@@ -152,13 +160,15 @@ export function ContextMenu({
               disabled
               role="menuitem"
               title={item.title}
-              className="flex h-7 w-full items-center gap-2 px-2.5 text-left text-xs text-dim opacity-45"
+              className="flex h-8 w-full items-center gap-2 px-3 text-left text-xs text-dim opacity-40"
             >
               {showCheck && checkSlot(item)}
               <span className={item.active ? "truncate font-medium text-ink" : "truncate"}>
                 {item.label}
               </span>
-              {item.hint && <span className="ml-auto pl-3 text-[0.65625rem]">{item.hint}</span>}
+              {item.hint && (
+                <span className="ml-auto pl-3 font-mono text-[0.59375rem]">{item.hint}</span>
+              )}
             </button>
           ) : (
             <button
@@ -171,9 +181,9 @@ export function ContextMenu({
               }}
               onContextMenu={(e) => item.onContextMenu?.(e.clientX, e.clientY)}
               className={
-                "flex h-7 w-full items-center gap-2 px-2.5 text-left text-xs transition-colors " +
+                "flex h-8 w-full items-center gap-2 px-3 text-left text-xs transition-colors " +
                 (item.danger
-                  ? "text-bad hover:bg-[rgba(242,112,138,0.10)]"
+                  ? "text-bad hover:bg-bad-soft"
                   : "text-dim hover:bg-hover hover:text-ink")
               }
             >
@@ -182,7 +192,7 @@ export function ContextMenu({
                 {item.label}
               </span>
               {item.hint && (
-                <span className="ml-auto shrink-0 pl-3 text-[0.65625rem] text-faint">
+                <span className="ml-auto shrink-0 pl-3 font-mono text-[0.59375rem] text-faint">
                   {item.hint}
                 </span>
               )}
@@ -190,7 +200,7 @@ export function ContextMenu({
           ),
         )}
       </div>
-      {footer && <div className="mt-1 border-t border-brd-soft px-2.5 py-1.5">{footer}</div>}
+      {footer && <div className="mt-1 border-t border-brd-soft px-3 py-2">{footer}</div>}
     </div>
   );
 }
