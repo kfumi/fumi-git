@@ -13,6 +13,7 @@ import type {
   CompareResult,
   ConflictVersions,
   FileEntry,
+  GitError,
   GitOperation,
   LogFilter,
   LogPage,
@@ -736,18 +737,45 @@ export const useRepo = create<RepoState>((set, get) => ({
       get().pushToast("err", await errText(e));
       return;
     }
+    // 本地分支配置了上游时，确认框里给「同时删除远程分支」勾选（默认不勾：
+    // 删远程会影响其他协作者，必须显式选择）。remote/branch 按首个 `/` 切分，
+    // 与侧栏远程分支的既有约定一致。
+    const upstream =
+      get().refs.find((r) => r.kind === "branch" && r.name === branch)?.upstream ?? null;
+    const remote = upstream ? upstream.split("/")[0] : "";
+    const remoteBranch = upstream ? upstream.split("/").slice(1).join("/") : "";
+    const remoteCheckbox = upstream ? { label: `同时删除远程分支 ${upstream}` } : undefined;
+    const removeBranch = async (force: boolean, alsoRemote: boolean) => {
+      await ipc.deleteBranch(branch, force);
+      if (!alsoRemote || !upstream) return;
+      try {
+        await ipc.deleteRemoteBranch(remote, remoteBranch);
+      } catch (e) {
+        // 本地已经删掉了，错误信息必须说清「部分完成」，不能只说远程失败
+        const err: GitError = {
+          kind: "CommandFailed",
+          message: `本地分支 ${branch} 已删除，但远程分支 ${upstream} 删除失败：${(await asGitError(e)).message}`,
+        };
+        throw err;
+      }
+    };
+    const okText = (alsoRemote: boolean) =>
+      alsoRemote && upstream
+        ? `已删除分支 ${branch} 与远程 ${upstream}`
+        : `已删除分支 ${branch}`;
     const forceDelete = () => {
       get().openDialog({
         title: "确认强制删除",
         message: `将丢弃 ${branch} 上 ${unmerged} 个未合入的提交，删除后这些提交很难找回。`,
+        checkbox: remoteCheckbox,
         actions: [
           {
             label: `强制删除（丢弃 ${unmerged} 个提交）`,
             kind: "danger",
-            run: () => {
-              void runWrite(set, get, `删除分支 ${branch}…`, `已删除分支 ${branch}`, async () => {
-                await ipc.deleteBranch(branch, true);
-              });
+            run: (_input, alsoRemote) => {
+              void runWrite(set, get, `删除分支 ${branch}…`, okText(alsoRemote), () =>
+                removeBranch(true, alsoRemote),
+              );
             },
           },
         ],
@@ -772,15 +800,18 @@ export const useRepo = create<RepoState>((set, get) => ({
     } else {
       get().openDialog({
         title: `删除分支 ${branch}`,
-        message: "该分支已全部合入当前分支。删除后分支引用不可恢复。",
+        message:
+          "该分支已全部合入当前分支。删除后分支引用不可恢复。" +
+          (upstream ? `勾选同时删除时，其他协作者下次抓取会看到 ${upstream} 消失。` : ""),
+        checkbox: remoteCheckbox,
         actions: [
           {
             label: "删除分支",
             kind: "danger",
-            run: () => {
-              void runWrite(set, get, `删除分支 ${branch}…`, `已删除分支 ${branch}`, async () => {
-                await ipc.deleteBranch(branch, false);
-              });
+            run: (_input, alsoRemote) => {
+              void runWrite(set, get, `删除分支 ${branch}…`, okText(alsoRemote), () =>
+                removeBranch(false, alsoRemote),
+              );
             },
           },
         ],

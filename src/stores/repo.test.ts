@@ -558,6 +558,55 @@ describe("分支生命周期（票 02）", () => {
     await vi.waitFor(() => expect(ipc.deleteBranch).toHaveBeenLastCalledWith("temp", false));
   });
 
+  it("deleteBranchFlow：有上游时提供「同时删除远程分支」勾选，勾选后先删本地再删远程", async () => {
+    withRepo();
+    useRepo.setState({
+      refs: [
+        { name: "feat", kind: "branch", tip: "abc1234", upstream: "origin/feat", time: 0 },
+        { name: "origin/feat", kind: "remote", tip: "abc1234", upstream: null, time: 0 },
+      ],
+    });
+    (ipc.branchUnmergedCount as ReturnType<typeof vi.fn>).mockResolvedValue(0);
+    await useRepo.getState().deleteBranchFlow("feat");
+    const d = useRepo.getState().dialog!;
+    expect(d.checkbox?.label).toBe("同时删除远程分支 origin/feat");
+
+    d.actions[0].run("", true);
+    await vi.waitFor(() => expect(ipc.deleteRemoteBranch).toHaveBeenCalledWith("origin", "feat"));
+    expect(ipc.deleteBranch).toHaveBeenCalledWith("feat", false);
+    expect(
+      (ipc.deleteBranch as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0],
+    ).toBeLessThan(
+      (ipc.deleteRemoteBranch as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0],
+    );
+    await vi.waitFor(() => expect(useRepo.getState().writeBusy).toBe(false));
+    const toasts = useRepo.getState().toasts;
+    expect(toasts[toasts.length - 1]).toMatchObject({
+      kind: "ok",
+      text: "已删除分支 feat 与远程 origin/feat",
+    });
+  });
+
+  it("deleteBranchFlow：远程删除失败时提示本地已删除（部分完成）", async () => {
+    withRepo();
+    useRepo.setState({
+      refs: [{ name: "feat", kind: "branch", tip: "abc1234", upstream: "origin/feat", time: 0 }],
+    });
+    (ipc.branchUnmergedCount as ReturnType<typeof vi.fn>).mockResolvedValue(0);
+    (ipc.deleteRemoteBranch as ReturnType<typeof vi.fn>).mockRejectedValueOnce({
+      kind: "CommandFailed",
+      message: "远程分支不存在：origin/feat",
+    });
+    await useRepo.getState().deleteBranchFlow("feat");
+    useRepo.getState().dialog!.actions[0].run("", true);
+    await vi.waitFor(() => expect(useRepo.getState().writeBusy).toBe(false));
+    const toasts = useRepo.getState().toasts;
+    const last = toasts[toasts.length - 1];
+    expect(last.kind).toBe("err");
+    expect(last.text).toContain("本地分支 feat 已删除");
+    expect(last.text).toContain("远程分支不存在");
+  });
+
   it("renameBranchFlow：预填原名，同名保持打开，成功后刷新", async () => {
     withRepo();
     logOk();
