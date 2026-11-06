@@ -856,8 +856,16 @@ fn branch_from_heads(repo: &GitRepo, heads: &StatusHeads) -> String {
 }
 
 pub fn get_status(repo: &GitRepo) -> GitResult<RepoStatus> {
-    // 一次调用拿全：三组文件 + 分支头 + 上游（+ ahead/behind）
-    let raw = repo.run(&["status", "--porcelain=v2", "--branch", "-z"])?;
+    // 一次调用拿全：三组文件 + 分支头 + 上游（+ ahead/behind）。
+    // `--untracked-files=all` 必须显式传：默认的 `normal` 会把未跟踪目录折叠成
+    // 一条 `? dir/`（如 `.zcode/`），改动列表就只剩一个无法查看 diff 的目录行。
+    let raw = repo.run(&[
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--untracked-files=all",
+        "-z",
+    ])?;
     let (staged, unstaged, unmerged, heads) = parse_status_v2(&raw);
     Ok(RepoStatus {
         staged,
@@ -876,10 +884,37 @@ pub fn worktree_diff(repo: &GitRepo, staged: bool, path: &str) -> GitResult<Stri
         return Err(GitError::CommandFailed("文件路径为空".into()));
     }
     if staged {
-        repo.run(&["diff", "--cached", "--", safe])
-    } else {
-        repo.run(&["diff", "--", safe])
+        return repo.run(&["diff", "--cached", "--", safe]);
     }
+    let patch = repo.run(&["diff", "--", safe])?;
+    if !patch.is_empty() {
+        return Ok(patch);
+    }
+    // 未跟踪文件在 index 里没有基线，`diff` 恒为空。以 /dev/null 为源生成
+    // 「整文件新增」的 patch；`--no-index` 有差异时退出码为 1，属正常结果。
+    if repo
+        .run(&["ls-files", "--error-unmatch", "--", safe])
+        .is_ok()
+    {
+        return Ok(patch); // 已跟踪但确实无文本变更（如仅权限变化）
+    }
+    let out = spawn_git(
+        Some(&repo.root),
+        &[
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--no-ext-diff",
+            "--",
+            "/dev/null",
+            safe,
+        ],
+        None,
+    )?;
+    if out.stdout.is_empty() && !out.success {
+        return Err(GitError::CommandFailed(out.stderr.trim().to_string()));
+    }
+    Ok(out.stdout)
 }
 
 pub fn stage(repo: &GitRepo, paths: &[String]) -> GitResult<()> {
@@ -2043,6 +2078,51 @@ mod tests {
         assert_eq!(st4.unstaged.len(), 2); // b 删除 + c 未跟踪
         let page = get_log(&r, 0, 3).unwrap();
         assert_eq!(page.commits[0].subject, "feat: 暂存 a 修改");
+    }
+
+    #[test]
+    fn status_lists_untracked_files_inside_directories() {
+        let t = repo();
+        commit_file(t.path(), "a.txt", "1", "init");
+        // 未跟踪目录里放两个文件：默认 `--untracked-files=normal` 只会报 `? plans/`
+        fs::create_dir_all(t.path().join("plans")).unwrap();
+        fs::write(t.path().join("plans").join("p1.md"), "1\n").unwrap();
+        fs::write(t.path().join("plans").join("p2.md"), "2\n").unwrap();
+
+        let r = GitRepo::open(t.path()).unwrap();
+        let st = get_status(&r).unwrap();
+        let untracked: Vec<&str> = st
+            .unstaged
+            .iter()
+            .filter(|f| f.status == 'A')
+            .map(|f| f.path.as_str())
+            .collect();
+        assert!(untracked.contains(&"plans/p1.md"), "{untracked:?}");
+        assert!(untracked.contains(&"plans/p2.md"), "{untracked:?}");
+        assert!(
+            !untracked.iter().any(|p| p.ends_with('/')),
+            "未跟踪目录必须展开成文件，不能折叠成一条目录：{untracked:?}"
+        );
+    }
+
+    #[test]
+    fn worktree_diff_untracked_file_shows_new_file_patch() {
+        let t = repo();
+        commit_file(t.path(), "a.txt", "1\n", "init");
+        fs::create_dir_all(t.path().join("plans")).unwrap();
+        fs::write(t.path().join("plans").join("p1.md"), "line1\nline2\n").unwrap();
+        let r = GitRepo::open(t.path()).unwrap();
+
+        let patch = worktree_diff(&r, false, "plans/p1.md").unwrap();
+        assert!(patch.contains("new file mode"), "{patch}");
+        assert!(patch.contains("--- /dev/null"), "{patch}");
+        assert!(patch.contains("+line1") && patch.contains("+line2"), "{patch}");
+
+        // 已跟踪文件的常规路径不受影响（走普通 `diff`，不出现 /dev/null）
+        fs::write(t.path().join("a.txt"), "2\n").unwrap();
+        let tracked = worktree_diff(&r, false, "a.txt").unwrap();
+        assert!(!tracked.contains("/dev/null"), "{tracked}");
+        assert!(tracked.contains("+2"), "{tracked}");
     }
 
     #[test]
