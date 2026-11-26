@@ -99,6 +99,7 @@ pub fn run() {
             commands::test_ai_connection,
             commands::generate_commit_message,
             commands::cancel_ai_generation,
+            commands::suggest_conflict_resolutions,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,17 +1,26 @@
 // 主 store：仓库、提交日志、选中、详情、工作区、同步动作。
 // IPC 返回视为类型化契约（见 docs/agents 域规则），本模块是前端唯一业务状态源。
 import { create } from "zustand";
-import { asGitError, ipc } from "../lib/ipc";
+import { asAiError, asGitError, ipc } from "../lib/ipc";
 import { parseConflictBlocks } from "../lib/conflict";
-import { buildMergedContent, merge3, type MergeChoice } from "../lib/merge3";
+import {
+  aiConflictEligibility,
+  batchRegions,
+  mergeSuggestions,
+  regionsToInput,
+  suggestionCoverage,
+  suggestionsToChoices,
+} from "../lib/aiConflict";
+import { buildMergedContent, merge3, type ConflictRegion, type MergeChoice } from "../lib/merge3";
 import { authorStatsOf, type AuthorStat } from "../lib/filterMenu";
-import { useAi } from "./ai";
+import { aiErrorText, useAi } from "./ai";
 import type {
   AppConfig,
   BranchSummary,
   CommitDetail,
   CommitEntry,
   CompareResult,
+  ConflictSuggestion,
   ConflictVersions,
   FileEntry,
   GitError,
@@ -81,6 +90,12 @@ export interface DialogDesc {
 }
 
 let toastSeq = 0;
+
+/**
+ * 冲突建议请求代次：换文件 / 停止 / 换仓库即递增，旧代次的响应一律丢弃。
+ * 与 `logToken` 同一套思路 —— 慢响应绝不能盖掉用户已经切走的那个文件。
+ */
+let conflictAiSeq = 0;
 
 interface RepoState {
   config: AppConfig | null;
@@ -170,6 +185,20 @@ interface RepoState {
   conflictChoices: Record<string, Record<number, MergeChoice>>;
   /** 冲突解决放大弹窗（三栏视图放不下时用） */
   conflictDialogOpen: boolean;
+  /**
+   * AI 冲突建议（**只进内存，不落盘**）：按路径保存模型给的取舍建议。
+   * 与 `conflictChoices` 并列而不是覆盖它 —— 建议要经用户点「应用」才成为选区，
+   * 丢弃建议只是把这份影子状态删掉，不需要任何 git 操作。
+   */
+  conflictSuggestions: Record<string, ConflictSuggestion[]>;
+  /** 正在为哪个文件生成建议；null = 空闲 */
+  conflictAi: {
+    path: string | null;
+    loading: boolean;
+    /** 批量进度（单文件为 null）；失败的文件单独列出，不影响已完成的 */
+    batch: { done: number; total: number } | null;
+    failures: { path: string; message: string }[];
+  };
 
   /** 右栏「比较」模式（与 HEAD 比较，工单 08）：进入后压过提交详情 / 工作区 diff */
   compare: {
@@ -275,6 +304,19 @@ interface RepoState {
   openConflictInEditor: (path: string) => Promise<void>;
   /** 冲突区逐块取舍：按三方合并模型重拼结果并写回工作区（不自动 add） */
   chooseConflictSide: (path: string, regionIndex: number, choice: MergeChoice) => Promise<void>;
+  /**
+   * 为一个冲突文件生成 AI 取舍建议。**只写内存，不碰磁盘**：
+   * 建议进 `conflictSuggestions`，用户点「应用」才变成 `conflictChoices` 并落盘。
+   */
+  suggestConflictAi: (path: string) => Promise<void>;
+  /** 为当前全部冲突文件串行生成建议；单文件失败隔离，最后汇总 */
+  suggestAllConflictsAi: () => Promise<void>;
+  /** 把某个文件（或全部）的 AI 建议应用为选区并写盘；不 add、不 continue */
+  applyConflictSuggestions: (path: string) => Promise<void>;
+  /** 丢弃某个文件（或全部）的 AI 建议（纯内存操作） */
+  discardConflictSuggestions: (path?: string) => void;
+  /** 停止正在进行的建议生成（单文件或批量） */
+  cancelConflictAi: () => Promise<void>;
   /** 关闭冲突解决弹窗（同时清掉当前冲突视图；选区按路径保留在 conflictChoices） */
   closeConflictDialog: () => void;
   /** 拣选提交到当前分支（脏树拒绝；空提交给跳过/放弃选择） */
@@ -564,6 +606,17 @@ function pruneViews(set: (partial: Partial<RepoState>) => void, get: () => RepoS
     for (const p of stale) delete next[p];
     set({ conflictChoices: next });
   }
+  // AI 建议同理：路径不再冲突（或 rebase 已推进到下一个提交）时整份丢弃，
+  // 否则旧建议会在同名文件的下一个冲突场景里被误应用。
+  const suggestions = get().conflictSuggestions;
+  const staleSug = Object.keys(suggestions).filter(
+    (p) => !(status?.unmerged ?? []).some((f) => f.path === p),
+  );
+  if (staleSug.length > 0) {
+    const next = { ...suggestions };
+    for (const p of staleSug) delete next[p];
+    set({ conflictSuggestions: next });
+  }
 }
 
 /** 一轮全量刷新：日志首页 + status / summary / stash / remotes / refs / identity */
@@ -699,6 +752,8 @@ export const useRepo = create<RepoState>((set, get) => ({
   conflictView: null,
   conflictChoices: {},
   conflictDialogOpen: false,
+  conflictSuggestions: {},
+  conflictAi: { path: null, loading: false, batch: null, failures: [] },
   compare: null,
 
   openDialog: (desc) => set({ dialog: desc }),
@@ -1521,6 +1576,8 @@ export const useRepo = create<RepoState>((set, get) => ({
         stashView: null,
         conflictView: null,
         conflictChoices: {},
+        conflictSuggestions: {},
+        conflictAi: { path: null, loading: false, batch: null, failures: [] },
         conflictDialogOpen: false,
         compare: null,
         // 换仓库即清抑制窗口：上一个仓库的写操作绝不能压掉新仓库的第一轮 watcher 刷新
@@ -1576,6 +1633,8 @@ export const useRepo = create<RepoState>((set, get) => ({
       stashView: null,
       conflictView: null,
       conflictChoices: {},
+      conflictSuggestions: {},
+      conflictAi: { path: null, loading: false, batch: null, failures: [] },
       conflictDialogOpen: false,
       compare: null,
       lastWriteAt: 0,
@@ -2141,6 +2200,195 @@ export const useRepo = create<RepoState>((set, get) => ({
   },
 
   closeConflictDialog: () => set({ conflictDialogOpen: false, conflictView: null }),
+
+  // ── AI 冲突建议（建议只进内存，应用才写盘） ──
+
+  suggestConflictAi: async (path) => {
+    const cv = get().conflictView;
+    if (!cv || cv.path !== path || !cv.versions) return;
+    const file = merge3(cv.versions.base, cv.versions.ours, cv.versions.theirs);
+    const eligible = aiConflictEligibility(file);
+    if (!eligible.ok) {
+      get().pushToast("err", eligible.reason);
+      return;
+    }
+    // 冲突区划分以当前三方版本为准；磁盘现状的校验放在「应用」那一步
+    // （生成阶段不写盘，所以读不读磁盘都不影响正确性，只影响是否多一次 IO）。
+    const requestId = ++conflictAiSeq;
+    set({ conflictAi: { path, loading: true, batch: null, failures: [] } });
+    try {
+      const regions = regionsToInput(file);
+      const batches = batchRegions(regions);
+      const collected: ConflictSuggestion[][] = [];
+      for (const batch of batches) {
+        // 用户中途点了「停止」或切了文件：剩余批次不再发
+        if (get().conflictAi.path !== path || conflictAiSeq !== requestId) return;
+        const got = await ipc.suggestConflictResolutions(requestId, path, batch);
+        collected.push(got);
+      }
+      if (conflictAiSeq !== requestId) return;
+      const merged = mergeSuggestions(collected);
+      set({
+        conflictSuggestions: { ...get().conflictSuggestions, [path]: merged },
+        conflictAi: { path: null, loading: false, batch: null, failures: [] },
+      });
+      const cov = suggestionCoverage(
+        merged,
+        file.regions.filter((r): r is ConflictRegion => r.kind === "conflict"),
+      );
+      if (cov.missing.length > 0) {
+        get().pushToast(
+          "ok",
+          `已生成 ${cov.covered} 条建议，${cov.missing.length} 个区未覆盖，需手动裁决`,
+        );
+      } else {
+        get().pushToast("ok", `已生成 ${cov.covered} 条冲突建议，确认后点「应用」`);
+      }
+    } catch (e) {
+      if (conflictAiSeq !== requestId) return;
+      set({ conflictAi: { path: null, loading: false, batch: null, failures: [] } });
+      get().pushToast("err", aiErrorText(await asAiError(e)));
+    }
+  },
+
+  suggestAllConflictsAi: async () => {
+    const unmerged = get().status?.unmerged ?? [];
+    if (unmerged.length === 0) return;
+    const requestId = ++conflictAiSeq;
+    const failures: { path: string; message: string }[] = [];
+    const collected: Record<string, ConflictSuggestion[]> = { ...get().conflictSuggestions };
+    let done = 0;
+    set({
+      conflictAi: { path: null, loading: true, batch: { done: 0, total: unmerged.length }, failures: [] },
+    });
+    // 串行而不是并发：模型服务通常有并发上限，且用户要能看清「正在处理第几个」
+    for (const f of unmerged) {
+      if (conflictAiSeq !== requestId) return;
+      set({ conflictAi: { path: f.path, loading: true, batch: { done, total: unmerged.length }, failures } });
+      try {
+        const versions = await ipc.conflictVersions(f.path);
+        const file = merge3(versions.base, versions.ours, versions.theirs);
+        const eligible = aiConflictEligibility(file);
+        if (!eligible.ok) {
+          failures.push({ path: f.path, message: eligible.reason });
+        } else {
+          const batches = batchRegions(regionsToInput(file));
+          const got: ConflictSuggestion[][] = [];
+          for (const batch of batches) {
+            if (conflictAiSeq !== requestId) return;
+            got.push(await ipc.suggestConflictResolutions(requestId, f.path, batch));
+          }
+          collected[f.path] = mergeSuggestions(got);
+        }
+      } catch (e) {
+        // 单文件失败隔离：已完成的建议照常保留，用户仍可逐个应用
+        if (conflictAiSeq !== requestId) return;
+        failures.push({ path: f.path, message: aiErrorText(await asAiError(e)) });
+      }
+      done++;
+    }
+    if (conflictAiSeq !== requestId) return;
+    set({
+      conflictSuggestions: collected,
+      conflictAi: { path: null, loading: false, batch: null, failures },
+    });
+    const ok = Object.keys(collected).length;
+    if (failures.length === 0) {
+      get().pushToast("ok", `已为 ${ok} 个冲突文件生成建议，确认后点「应用」`);
+    } else {
+      get().pushToast(
+        "err",
+        `${ok} 个文件已生成建议，${failures.length} 个失败（详情见冲突弹窗）`,
+      );
+    }
+  },
+
+  applyConflictSuggestions: async (path) => {
+    if (get().writeBusy) {
+      get().pushToast("err", "有操作正在进行中，请稍候");
+      return;
+    }
+    const suggestions = get().conflictSuggestions[path];
+    if (!suggestions || suggestions.length === 0) return;
+    const cv = get().conflictView;
+    if (!cv || cv.path !== path || !cv.versions) return;
+
+    const file = merge3(cv.versions.base, cv.versions.ours, cv.versions.theirs);
+    const conflicts = file.regions.filter((r): r is ConflictRegion => r.kind === "conflict");
+    const nextChoices = {
+      ...(get().conflictChoices[path] ?? {}),
+      ...suggestionsToChoices(suggestions, conflicts.map((r) => r.index)),
+    };
+    const next = buildMergedContent(file, nextChoices);
+
+    // 应用前重读磁盘：用户在外部编辑器改过就不能用旧快照覆盖
+    let disk: string | null = null;
+    try {
+      disk = await ipc.readWorktreeFile(path);
+    } catch {
+      // 读不到不阻断：至少保证写回的内容是合法冲突态
+    }
+    if (disk !== null && cv.result !== null && disk !== cv.result) {
+      get().openDialog({
+        title: "文件已在外部修改",
+        message:
+          `${path} 的内容与打开时不一致（可能你在编辑器里改过）。` +
+          "继续应用会用 AI 建议覆盖这些改动，冲突标记以外的内容也会被重写。",
+        actions: [
+          {
+            label: "覆盖并应用",
+            kind: "danger",
+            run: () => void doApply(),
+          },
+        ],
+      });
+      return;
+    }
+    await doApply();
+
+    async function doApply() {
+      const prev = get().conflictChoices[path] ?? {};
+      set({ conflictChoices: { ...get().conflictChoices, [path]: nextChoices } });
+      try {
+        await ipc.writeWorktreeFile(path, next);
+        if (get().conflictView?.path === path) {
+          set({ conflictView: { ...get().conflictView!, result: next } });
+        }
+        // 应用后建议即失效：再点一次不该重复写同一份内容
+        const rest = { ...get().conflictSuggestions };
+        delete rest[path];
+        set({ conflictSuggestions: rest });
+        get().pushToast("ok", `已应用 AI 建议（未自动标记已解决）`);
+      } catch (e) {
+        set({ conflictChoices: { ...get().conflictChoices, [path]: prev } });
+        get().pushToast("err", await errText(e));
+      }
+    }
+  },
+
+  discardConflictSuggestions: (path) => {
+    if (path === undefined) {
+      set({ conflictSuggestions: {} });
+      return;
+    }
+    const next = { ...get().conflictSuggestions };
+    delete next[path];
+    set({ conflictSuggestions: next });
+  },
+
+  cancelConflictAi: async () => {
+    const { loading } = get().conflictAi;
+    if (!loading) return;
+    // 在途请求的 requestId 就是当前代次；推进代次让它的迟到结果一律丢弃
+    const stale = conflictAiSeq;
+    conflictAiSeq++;
+    set({ conflictAi: { path: null, loading: false, batch: null, failures: [] } });
+    try {
+      await ipc.cancelAiGeneration(stale);
+    } catch {
+      // 取消失败不阻塞 UI：结果本来就会被代次挡掉
+    }
+  },
 
   cherryPickFlow: async (commitId) => {
     if (get().writeBusy) {

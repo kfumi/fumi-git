@@ -166,12 +166,36 @@ export type AiErrorKind =
   | 'Network'
   | 'Api'
   | 'Cancelled'
-  | 'NoStagedChanges';
+  | 'NoStagedChanges'
+  | 'NoConflicts';
 
 /** 后端 AiError 的序列化形态（与 GitError 同款 {kind, message}） */
 export interface AiError {
   kind: AiErrorKind;
   message: string;
+}
+
+/**
+ * 送进后端的冲突区（由 `merge3` 划分好后传）。
+ * Rust 侧没有 diff3，也不该有第二套权威实现 —— 区域划分只在这里算。
+ */
+export interface ConflictRegionInput {
+  index: number;
+  base: string[];
+  ours: string[];
+  theirs: string[];
+  context_before: string[];
+  context_after: string[];
+}
+
+/** 模型对一个冲突区的裁决（与 MergeChoice 一一对应，`both` = 两侧都保留） */
+export type ConflictChoice = 'ours' | 'theirs' | 'both';
+
+/** 一条冲突建议：区序号 + 选择 + 一句理由（理由只给人看） */
+export interface ConflictSuggestion {
+  index: number;
+  choice: ConflictChoice;
+  reason: string;
 }
 
 /**

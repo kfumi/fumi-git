@@ -10,6 +10,8 @@ import type {
   BranchSummary,
   CommitDetail,
   CompareResult,
+  ConflictRegionInput,
+  ConflictSuggestion,
   ConflictVersions,
   GitError,
   GitOperation,
@@ -211,6 +213,15 @@ export const ipc = {
   },
   cancelAiGeneration: (requestId: number) =>
     cmd<void>("cancel_ai_generation", { requestId }),
+  /**
+   * 为一个冲突文件的全部冲突区生成取舍建议（非流式：建议是完整 JSON）。
+   * 只读：后端不写文件、不碰写锁；写盘由调用方在用户确认后做。
+   */
+  suggestConflictResolutions: (
+    requestId: number,
+    path: string,
+    regions: ConflictRegionInput[],
+  ) => cmd<ConflictSuggestion[]>("suggest_conflict_resolutions", { requestId, path, regions }),
 };
 
 export function listenRepoChanged(cb: (change: RepoChange) => void): Promise<() => void> {

@@ -499,6 +499,7 @@ export function ChangesPanel() {
           {status.unmerged.length > 0 && (
             <>
               <GroupLabel color="bg-bad" label="冲突" count={status.unmerged.length} />
+              {status.unmerged.length > 1 && <ConflictAiBatchStrip />}
               {status.unmerged.map((f) => (
                 <WorkRow
                   key={"c" + f.path}
@@ -775,6 +776,74 @@ function WorkRow({
       >
         {actionLabel}
       </button>
+    </div>
+  );
+}
+
+/**
+ * 冲突组的「AI 处理全部」条：只在有多个冲突文件时出现。
+ *
+ * 与单文件入口共用同一套机制（生成 → 内存建议 → 审阅 → 应用），区别只在
+ * 它是**串行逐文件**跑、单文件失败隔离。不提供「一键全部应用 + 标记已解决」：
+ * 那等于让模型静默改写多个文件，违背「危险动作必须显式确认」的既有原则。
+ */
+function ConflictAiBatchStrip() {
+  const ai = useRepo((s) => s.conflictAi);
+  const suggestAll = useRepo((s) => s.suggestAllConflictsAi);
+  const cancel = useRepo((s) => s.cancelConflictAi);
+  const suggestions = useRepo((s) => s.conflictSuggestions);
+  const aiConfig = useAi((s) => s.config);
+  const openSettings = useAppearance((s) => s.openSettings);
+  const ready = aiReady(aiConfig);
+  const count = Object.keys(suggestions).length;
+
+  return (
+    <div className="mx-2 mb-1 flex items-center gap-2 rounded-lg border border-brd-soft bg-panel2/50 px-2 py-1.5 text-[0.625rem]">
+      <Sparkles size={10} aria-hidden className="shrink-0 text-accent-ink" />
+      {ai.loading ? (
+        <span className="min-w-0 flex-1 truncate text-faint">
+          {ai.batch
+            ? `正在处理 ${Math.min(ai.batch.done + 1, ai.batch.total)}/${ai.batch.total}`
+            : "正在生成…"}
+          {ai.path ? ` · ${ai.path}` : ""}
+        </span>
+      ) : ai.failures.length > 0 ? (
+        <span
+          className="min-w-0 flex-1 truncate text-bad"
+          title={ai.failures.map((f) => `${f.path}：${f.message}`).join("\n")}
+        >
+          {ai.failures.length} 个文件失败
+        </span>
+      ) : count > 0 ? (
+        <span className="min-w-0 flex-1 truncate text-faint">
+          {count} 个文件已有建议，逐个打开核对后应用
+        </span>
+      ) : (
+        <span className="min-w-0 flex-1 truncate text-faint">
+          为全部冲突文件生成取舍建议（逐个处理，失败不影响其它文件）
+        </span>
+      )}
+      {ai.loading ? (
+        <button
+          className="btn-ghost !h-5 shrink-0 !px-1.5 text-[0.59375rem]"
+          onClick={() => void cancel()}
+        >
+          <Square size={9} aria-hidden />
+          停止
+        </button>
+      ) : (
+        <button
+          className="btn-ghost !h-5 shrink-0 !px-1.5 text-[0.59375rem]"
+          title={ready ? "为全部冲突文件生成建议" : "AI 未配置，点击打开设置"}
+          onClick={() => {
+            if (!ready) openSettings();
+            else void suggestAll();
+          }}
+        >
+          <Sparkles size={10} aria-hidden />
+          全部生成
+        </button>
+      )}
     </div>
   );
 }

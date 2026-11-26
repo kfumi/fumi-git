@@ -1,19 +1,23 @@
-//! AI 提交信息生成：提示词构造、请求组装、SSE 解析与流式 HTTP。
+//! AI 提交信息生成与冲突解决建议：提示词构造、请求组装、SSE 解析与流式 HTTP。
 //!
 //! 分层与本仓库既有习惯一致：
-//! - **纯函数**（`build_prompt` / `build_request` / `parse_sse_line` / `classify_status` /
-//!   `detect_language` / `truncate_patch`）不碰网络，`cargo test` 直测；
-//! - **薄 I/O 壳**（`stream_completion` / `test_connection`）只负责发请求与拼装，
+//! - **纯函数**（`build_prompt` / `build_conflict_prompt` / `parse_conflict_suggestions` /
+//!   `build_request` / `parse_sse_line` / `classify_status` / `detect_language` /
+//!   `truncate_patch`）不碰网络，`cargo test` 直测；
+//! - **薄 I/O 壳**（`stream_completion` / `complete` / `test_connection`）只负责发请求与拼装，
 //!   不做任何可测的业务判断。
 //!
 //! 支持两种协议：Anthropic Messages API 与 OpenAI 兼容 Chat Completions。二者只在
 //! URL / 鉴权头 / body 形态与 SSE 字段路径上不同，解析入口统一。
+//!
+//! **冲突解决只出建议，不写 git**：冲突区的划分由前端 `src/lib/merge3.ts` 算好传进来
+//! （Rust 侧没有 diff3，也不该有第二套权威实现），模型只回答「每个区选哪一侧」。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::config::AiConfig;
 
@@ -37,6 +41,8 @@ pub enum AiError {
     Cancelled(String),
     /// 没有可用的改动素材
     NoStagedChanges(String),
+    /// 没有需要裁决的冲突区
+    NoConflicts(String),
 }
 
 impl std::fmt::Display for AiError {
@@ -48,7 +54,8 @@ impl std::fmt::Display for AiError {
             | AiError::Network(m)
             | AiError::Api(m)
             | AiError::Cancelled(m)
-            | AiError::NoStagedChanges(m) => f.write_str(m),
+            | AiError::NoStagedChanges(m)
+            | AiError::NoConflicts(m) => f.write_str(m),
         }
     }
 }
@@ -81,6 +88,7 @@ impl AiChunk {
             AiError::Api(m) => ("Api", m),
             AiError::Cancelled(m) => ("Cancelled", m),
             AiError::NoStagedChanges(m) => ("NoStagedChanges", m),
+            AiError::NoConflicts(m) => ("NoConflicts", m),
         };
         AiChunk::Error {
             kind: kind.to_string(),
@@ -169,6 +177,216 @@ pub fn file_line(status: char, path: &str, add: u32, del: u32, binary: bool) -> 
     } else {
         format!("{status} {path} (+{add} −{del})")
     }
+}
+
+// ── 冲突解决建议 ────────────────────────────────────────────────────────────
+
+/// 一个冲突区，由前端 `merge3` 划分好后送进来。
+///
+/// 只带冲突区自身的三方内容与少量上下文：整份文件既超预算，也会让模型
+/// 去猜「哪些行是冲突区」——那件事前端已经算准了。
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConflictRegionInput {
+    /// 冲突区序号（全文件 0 基，与 `MergeChoice` 的键一致）
+    pub index: usize,
+    /// 共同祖先内容（add/add 冲突为空）
+    #[serde(default)]
+    pub base: Vec<String>,
+    pub ours: Vec<String>,
+    pub theirs: Vec<String>,
+    /// 冲突区前若干行（未改动的上下文），帮助判断意图
+    #[serde(default)]
+    pub context_before: Vec<String>,
+    #[serde(default)]
+    pub context_after: Vec<String>,
+}
+
+/// 模型对单个冲突区的裁决。`both` 表示两侧内容都保留（我方在前）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConflictChoice {
+    Ours,
+    Theirs,
+    Both,
+}
+
+/// 一条建议：冲突区序号 + 选择 + 一句理由（理由只给人看，不参与任何判断）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConflictSuggestion {
+    pub index: usize,
+    pub choice: ConflictChoice,
+    pub reason: String,
+}
+
+/// 构造冲突解决提示词。`path` 只用于让模型知道文件类型，不参与解析。
+pub fn build_conflict_prompt(path: &str, regions: &[ConflictRegionInput], language: &str) -> String {
+    let mut out = String::with_capacity(2048);
+    out.push_str("你是 Git 合并冲突助手。下面是一个冲突文件里**全部**冲突区，");
+    out.push_str("请为每个区选出应当保留的一侧。\n\n");
+    out.push_str("可选值只有三个：\n");
+    out.push_str("- \"ours\"：保留我方内容\n");
+    out.push_str("- \"theirs\"：保留对方内容\n");
+    out.push_str("- \"both\"：两侧内容都保留（我方在前）；仅当两侧是各自新增、互不覆盖时才选它\n\n");
+    out.push_str("判断要点：\n");
+    out.push_str("- 目标是让合并后的代码能正确工作，不是让某一侧赢。\n");
+    out.push_str("- 若两侧改动的是同一处逻辑，通常该选更完整或更新的一侧，而不是 both。\n");
+    out.push_str("- 借助上下文判断意图：变量是否已被重命名、函数签名是否已变化。\n");
+    out.push_str("- 拿不准时选改动更小、更保守的一侧。\n\n");
+    out.push_str("**只裁决冲突区之内的差异**：\n");
+    out.push_str("- 每个区的 ours / theirs 只包含**该侧在这一处写的内容**，两侧相同的行不会出现在任何一侧。\n");
+    out.push_str("- 「上文」「下文」是双方**共有**的未改动内容，只用来理解意图；\n");
+    out.push_str("  不要把上下文里的内容当成某一侧的改动，也不要把它写进理由。\n");
+    out.push_str("- 理由只能引用该区 ours / theirs 里真实出现的差异。\n\n");
+    match language {
+        "zh" => out.push_str("理由用简体中文写，一句话。\n\n"),
+        "en" => out.push_str("Write each reason in English, one sentence.\n\n"),
+        _ => out.push_str("理由用一句简短中文或英文写。\n\n"),
+    }
+
+    out.push_str("**只输出 JSON**，不要代码围栏、不要解释。格式：\n");
+    out.push_str("{\"suggestions\":[{\"index\":0,\"choice\":\"ours\",\"reason\":\"…\"}]}\n");
+    out.push_str("必须覆盖下面每一个区，且 index 与给定值一致。\n\n");
+
+    out.push_str("文件：");
+    out.push_str(path);
+    out.push_str("\n\n");
+
+    for r in regions {
+        out.push_str(&format!("=== 冲突区 {} ===\n", r.index));
+        if !r.context_before.is_empty() {
+            out.push_str("-- 上文（双方共有，仅供参考，不在裁决范围）--\n");
+            for line in &r.context_before {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out.push_str("-- base（共同祖先）--\n");
+        push_lines_or_placeholder(&mut out, &r.base);
+        out.push_str("-- ours（我方在本区的内容）--\n");
+        push_lines_or_placeholder(&mut out, &r.ours);
+        out.push_str("-- theirs（对方在本区的内容）--\n");
+        push_lines_or_placeholder(&mut out, &r.theirs);
+        if !r.context_after.is_empty() {
+            out.push_str("-- 下文（双方共有，仅供参考，不在裁决范围）--\n");
+            for line in &r.context_after {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn push_lines_or_placeholder(out: &mut String, lines: &[String]) {
+    if lines.is_empty() {
+        out.push_str("（此侧为空）\n");
+    } else {
+        for line in lines {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+}
+
+/// 解析模型返回的建议 JSON。
+///
+/// 宽容但不含糊：
+/// - 允许模型包一层 ```json 围栏（常见，且无害）；
+/// - 未知的 `choice` 值整条丢弃（宁可少一条建议，也不把非法值写进 `MergeChoice`）；
+/// - `index` 不在 `valid_indices` 里的整条丢弃（模型偶尔会编造序号）；
+/// - 同一个 index 出现多次时保留第一条（流式重试可能重复输出）。
+///
+/// 返回 `Err` 只在「完全解析不出 JSON」时发生——那是模型跑偏，调用方应整体放弃。
+pub fn parse_conflict_suggestions(
+    raw: &str,
+    valid_indices: &[usize],
+) -> Result<Vec<ConflictSuggestion>, String> {
+    let json = extract_json_object(raw)
+        .ok_or_else(|| "模型没有返回可解析的 JSON".to_string())?;
+    let v: serde_json::Value =
+        serde_json::from_str(&json).map_err(|e| format!("建议 JSON 解析失败：{e}"))?;
+    let arr = v
+        .get("suggestions")
+        .and_then(|s| s.as_array())
+        .ok_or_else(|| "建议 JSON 缺少 suggestions 数组".to_string())?;
+
+    let mut out: Vec<ConflictSuggestion> = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(index) = item.get("index").and_then(|i| i.as_u64()).map(|i| i as usize) else {
+            continue;
+        };
+        if !valid_indices.contains(&index) {
+            continue;
+        }
+        let Some(choice) = item
+            .get("choice")
+            .and_then(|c| c.as_str())
+            .and_then(parse_choice)
+        else {
+            continue;
+        };
+        if out.iter().any(|s| s.index == index) {
+            continue;
+        }
+        let reason = item
+            .get("reason")
+            .and_then(|r| r.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        out.push(ConflictSuggestion {
+            index,
+            choice,
+            reason,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_choice(s: &str) -> Option<ConflictChoice> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "ours" => Some(ConflictChoice::Ours),
+        "theirs" => Some(ConflictChoice::Theirs),
+        "both" => Some(ConflictChoice::Both),
+        _ => None,
+    }
+}
+
+/// 从可能带围栏 / 前后缀的文本里抠出第一个完整的 JSON 对象。
+///
+/// 不追求通用 JSON 扫描：模型输出基本是「围栏 + 一个对象」，按花括号配对
+/// 并跳过字符串内的括号就足够，且不会误吞后面的说明文字。
+fn extract_json_object(raw: &str) -> Option<String> {
+    let bytes: Vec<char> = raw.chars().collect();
+    let start = bytes.iter().position(|c| *c == '{')?;
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    for (i, c) in bytes.iter().enumerate().skip(start) {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if *c == '\\' {
+                escaped = true;
+            } else if *c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(bytes[start..=i].iter().collect());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 // ── 请求组装 ────────────────────────────────────────────────────────────────
@@ -535,6 +753,58 @@ where
     Ok(())
 }
 
+/// 非流式补全：一次性拿到完整文本。
+///
+/// 冲突建议必须是**完整 JSON** 才有意义（半个对象解析不出任何东西），
+/// 所以这条路不走 SSE；代价是用户看不到逐字输出，用进度文案补偿。
+pub async fn complete(cfg: &AiConfig, key: &str, prompt: &str) -> AiResult<String> {
+    let req = build_request(cfg, key, prompt, false);
+    let resp = send(req).await?;
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| AiError::Network(format!("读取响应失败：{e}")))?;
+    let text = extract_message_text(&body)?;
+    if text.trim().is_empty() {
+        return Err(AiError::Api("模型没有返回任何内容".into()));
+    }
+    Ok(text)
+}
+
+/// 从非流式响应体里取出正文。两家字段路径不同，解析集中在这里。
+pub fn extract_message_text(body: &str) -> AiResult<String> {
+    let v: serde_json::Value = serde_json::from_str(body)
+        .map_err(|e| AiError::Api(format!("响应不是合法 JSON：{e}")))?;
+    if let Some(err) = v.get("error") {
+        return Err(AiError::Api(summarize(&err.to_string())));
+    }
+    // Anthropic：content[] 里 type == "text" 的块拼起来（thinking 块没有 text）
+    if let Some(arr) = v.get("content").and_then(|c| c.as_array()) {
+        let mut out = String::new();
+        for block in arr {
+            if block.get("type").and_then(|t| t.as_str()) == Some("text") {
+                if let Some(t) = block.get("text").and_then(|t| t.as_str()) {
+                    out.push_str(t);
+                }
+            }
+        }
+        if !out.is_empty() {
+            return Ok(out);
+        }
+    }
+    // OpenAI 兼容：choices[0].message.content
+    if let Some(t) = v
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|t| t.as_str())
+    {
+        return Ok(t.to_string());
+    }
+    Err(AiError::Api(format!("无法从响应中取出正文：{}", summarize(body))))
+}
+
 /// 测试连接：一次极小的非流式请求，只关心能否拿到正常响应。
 pub async fn test_connection(cfg: &AiConfig, key: &str) -> AiResult<()> {
     let req = build_request(cfg, key, "ping", false);
@@ -790,8 +1060,7 @@ mod tests {
     }
 
     #[test]
-    fn error_chunk_carries_kind_and_message() {
-        let c = AiChunk::from_error(&AiError::Auth("bad key".into()));
+    fn error_chunk_carries_kind_and_message() {        let c = AiChunk::from_error(&AiError::Auth("bad key".into()));
         match c {
             AiChunk::Error { kind, message } => {
                 assert_eq!(kind, "Auth");
@@ -799,6 +1068,123 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    // ── 冲突解决建议 ──
+
+    fn region(index: usize, ours: &[&str], theirs: &[&str]) -> ConflictRegionInput {
+        ConflictRegionInput {
+            index,
+            base: vec!["base".into()],
+            ours: ours.iter().map(|s| s.to_string()).collect(),
+            theirs: theirs.iter().map(|s| s.to_string()).collect(),
+            context_before: vec!["fn main() {".into()],
+            context_after: vec!["}".into()],
+        }
+    }
+
+    #[test]
+    fn conflict_prompt_lists_every_region_with_three_sides() {
+        let regions = vec![region(0, &["a"], &["b"]), region(1, &["c"], &["d"])];
+        let p = build_conflict_prompt("src/a.rs", &regions, "zh");
+        assert!(p.contains("src/a.rs"), "{p}");
+        assert!(p.contains("冲突区 0") && p.contains("冲突区 1"), "{p}");
+        assert!(p.contains("-- base（共同祖先）--"), "{p}");
+        assert!(p.contains("-- ours（我方在本区的内容）--"), "{p}");
+        assert!(p.contains("-- theirs（对方在本区的内容）--"), "{p}");
+        // 上下文只出现一次（每个区各一份）
+        assert_eq!(p.matches("fn main() {").count(), 2, "{p}");
+        assert!(p.contains("简体中文"), "{p}");
+        // 必须要求纯 JSON，否则解析会踩到解释性文字
+        assert!(p.contains("只输出 JSON"), "{p}");
+    }
+
+    /// 上下文是双方共有的未改动内容。不写清楚模型会把它当成某一侧的改动，
+    /// 在理由里编造出冲突区里并不存在的差异（实测踩过）。
+    #[test]
+    fn conflict_prompt_marks_context_as_shared_and_out_of_scope() {
+        let p = build_conflict_prompt("a.txt", &[region(0, &["a"], &["b"])], "zh");
+        assert!(p.contains("双方共有"), "{p}");
+        assert!(p.contains("不在裁决范围"), "{p}");
+        assert!(p.contains("不要把上下文里的内容当成某一侧的改动"), "{p}");
+        assert!(p.contains("只裁决冲突区之内的差异"), "{p}");
+    }
+
+    #[test]
+    fn conflict_prompt_marks_empty_sides() {
+        let mut r = region(0, &[], &["x"]);
+        r.base = vec![];
+        let p = build_conflict_prompt("a.txt", &[r], "en");
+        assert!(p.contains("（此侧为空）"), "{p}");
+        assert!(p.contains("English"), "{p}");
+    }
+
+    #[test]
+    fn parse_suggestions_accepts_plain_and_fenced_json() {
+        let plain = r#"{"suggestions":[{"index":0,"choice":"ours","reason":"更完整"}]}"#;
+        let got = parse_conflict_suggestions(plain, &[0]).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].index, 0);
+        assert_eq!(got[0].choice, ConflictChoice::Ours);
+        assert_eq!(got[0].reason, "更完整");
+
+        // 围栏 + 前后说明文字都很常见
+        let fenced = "好的，建议如下：\n```json\n{\"suggestions\":[{\"index\":1,\"choice\":\"theirs\",\"reason\":\"对方修了这个 bug\"}]}\n```\n希望有帮助。";
+        let got = parse_conflict_suggestions(fenced, &[1]).unwrap();
+        assert_eq!(got[0].choice, ConflictChoice::Theirs);
+    }
+
+    #[test]
+    fn parse_suggestions_drops_invalid_entries() {
+        let raw = r#"{"suggestions":[
+            {"index":0,"choice":"ours","reason":"ok"},
+            {"index":9,"choice":"ours","reason":"编造的序号"},
+            {"index":1,"choice":"sideways","reason":"未知枚举"},
+            {"index":1,"choice":"both","reason":"重复，保留第一条"},
+            {"index":2,"choice":"both"}
+        ]}"#;
+        let got = parse_conflict_suggestions(raw, &[0, 1, 2]).unwrap();
+        assert_eq!(got.len(), 3);
+        // 序号不在有效集合 → 丢弃
+        assert!(!got.iter().any(|s| s.index == 9));
+        // 重复 index 保留第一条
+        let one = got.iter().find(|s| s.index == 1).unwrap();
+        assert_eq!(one.choice, ConflictChoice::Both);
+        assert_eq!(one.reason, "重复，保留第一条");
+        // 缺 reason 不算错（只是没有理由可显示）
+        assert_eq!(got.iter().find(|s| s.index == 2).unwrap().reason, "");
+    }
+
+    #[test]
+    fn parse_suggestions_fails_only_when_no_json() {
+        assert!(parse_conflict_suggestions("抱歉，我无法判断", &[0]).is_err());
+        // 有 JSON 但缺 suggestions 数组也算失败：调用方应整体放弃而不是应用半份
+        assert!(parse_conflict_suggestions(r#"{"foo":1}"#, &[0]).is_err());
+        // 空数组是合法的「一条建议都没有」
+        assert_eq!(
+            parse_conflict_suggestions(r#"{"suggestions":[]}"#, &[0]).unwrap(),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn extract_json_object_ignores_braces_inside_strings() {
+        let raw = r#"{"suggestions":[{"index":0,"choice":"ours","reason":"含 } 和 { 的理由"}]}"#;
+        let json = extract_json_object(raw).unwrap();
+        assert_eq!(json, raw);
+        let got = parse_conflict_suggestions(raw, &[0]).unwrap();
+        assert_eq!(got[0].reason, "含 } 和 { 的理由");
+    }
+
+    #[test]
+    fn extract_message_text_handles_both_providers() {
+        let a = r#"{"content":[{"type":"thinking","thinking":"…"},{"type":"text","text":"{\"suggestions\":[]}"}]}"#;
+        assert_eq!(extract_message_text(a).unwrap(), r#"{"suggestions":[]}"#);
+        let o = r#"{"choices":[{"message":{"content":"hello"}}]}"#;
+        assert_eq!(extract_message_text(o).unwrap(), "hello");
+        // 流内 / 顶层错误优先于正文
+        assert!(extract_message_text(r#"{"error":{"message":"bad"}}"#).is_err());
+        assert!(extract_message_text("not json").is_err());
     }
 
     // ── 真实 socket 上的流式链路（不 mock HTTP 客户端，只 mock 服务端） ──

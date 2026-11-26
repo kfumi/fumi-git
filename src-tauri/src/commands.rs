@@ -880,6 +880,55 @@ async fn run_generation(
     .await
 }
 
+// ── AI 冲突解决建议 ─────────────────────────────────────────────────────────
+
+/// 为**一个冲突文件**的全部冲突区生成取舍建议。
+///
+/// 与提交信息生成的区别：
+/// - 非流式：建议是一份完整 JSON，半个对象没有意义；
+/// - 冲突区划分由前端 `merge3` 算好传进来，后端不重复实现 diff3；
+/// - 仍然**只读**：不碰 `write_lock`、不写任何文件、不刷新仓库。
+///
+/// 写盘由前端在用户点「应用」时做（`ipc.writeWorktreeFile`），本命令返回的建议
+/// 只进内存，用户不满意可以直接丢弃。
+#[tauri::command]
+pub async fn suggest_conflict_resolutions(
+    state: State<'_, AppState>,
+    request_id: u64,
+    path: String,
+    regions: Vec<ai::ConflictRegionInput>,
+) -> Result<Vec<ai::ConflictSuggestion>, AiError> {
+    if regions.is_empty() {
+        return Err(AiError::NoConflicts("这个文件没有需要裁决的冲突区".into()));
+    }
+    let cfg = read_ai_config(&state);
+    let key = require_ready(&cfg)?;
+
+    let valid: Vec<usize> = regions.iter().map(|r| r.index).collect();
+    let language = match cfg.language.as_str() {
+        "zh" => "zh",
+        "en" => "en",
+        // 冲突理由不该去猜仓库语言：用界面语言（中文）即可
+        _ => "zh",
+    };
+    let prompt = ai::build_conflict_prompt(&path, &regions, language);
+
+    // 取消登记与提交信息生成共用同一张表：用户切走文件时同样要能中断
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut map) = state.ai_cancels.lock() {
+        map.insert(request_id, Arc::clone(&cancel));
+    }
+    let result = ai::complete(&cfg, &key, &prompt).await;
+    if let Ok(mut map) = state.ai_cancels.lock() {
+        map.remove(&request_id);
+    }
+    // 请求已发出，取消只在「回来之后」生效：结果直接丢弃，用户看不到半份建议
+    if cancel.load(Ordering::SeqCst) {
+        return Err(AiError::Cancelled("已停止生成".into()));
+    }
+    let raw = result?;
+    ai::parse_conflict_suggestions(&raw, &valid).map_err(AiError::Api)
+}
 
 #[cfg(test)]
 mod tests {

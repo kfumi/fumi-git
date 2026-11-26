@@ -65,7 +65,10 @@ function DialogPanel({ desc, onClose }: { desc: DialogDesc; onClose: () => void 
 
   return (
     <div
-      className="overlay-in fixed inset-0 z-40 flex items-center justify-center bg-[var(--overlay)] backdrop-blur-[2px]"
+      // z-70：必须高于 ConflictDialog / SettingsDialog / WorktreeDialog 的 z-60。
+      // 确认框会在这些弹窗**之上**发起（冲突弹窗里点「应用」触发外部修改确认就是这种），
+      // 低于它们就会被完全遮住，看起来像按钮没反应。
+      className="overlay-in fixed inset-0 z-[70] flex items-center justify-center bg-[var(--overlay)] backdrop-blur-[2px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

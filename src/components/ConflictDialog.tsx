@@ -10,11 +10,15 @@ export function ConflictDialog() {
   const cv = useRepo((s) => s.conflictView);
   const close = useRepo((s) => s.closeConflictDialog);
 
-  // Escape 关闭（捕获阶段，避免内容区焦点拦截）；文件解决/操作结束时 conflictView 清空，弹窗随之消失
+  // Escape 关闭（捕获阶段，避免内容区焦点拦截）；文件解决/操作结束时 conflictView 清空，弹窗随之消失。
+  // 确认框（DialogHost，z 更高）打开时 Escape 归它：两个监听都挂在 window 捕获阶段，
+  // 这里先注册会先执行，不挡住的话一次 Escape 会连冲突弹窗一起关掉。
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
+      if (e.key !== "Escape") return;
+      if (useRepo.getState().dialog) return;
+      close();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);

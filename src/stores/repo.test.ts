@@ -72,10 +72,14 @@ vi.mock("../lib/ipc", () => {
     worktreeUnlock: vi.fn(async () => {}),
     worktreePrune: vi.fn(async () => {}),
     worktreeDirtyFiles: vi.fn(async () => []),
+    // AI 冲突建议（只读；写盘仍走 writeWorktreeFile）
+    suggestConflictResolutions: vi.fn(async () => []),
+    cancelAiGeneration: vi.fn(async () => {}),
   };
   return {
     ipc: ipcMock,
     asGitError: async (e: unknown) => e,
+    asAiError: async (e: unknown) => e,
     listenRepoChanged: vi.fn(async () => async () => {}),
   };
 });
@@ -133,6 +137,10 @@ beforeEach(() => {
     toasts: [],
     dialog: null,
     conflictView: null,
+    conflictChoices: {},
+    conflictSuggestions: {},
+    conflictAi: { path: null, loading: false, batch: null, failures: [] },
+    conflictDialogOpen: false,
     // 刷新闸门与写后抑制窗口：上一个用例若留下在飞的刷新，这里必须复位
     refreshBusy: false,
     refreshDirty: false,
@@ -1248,6 +1256,194 @@ describe("冲突解决视图与逐块取舍（二阶段票 02/03）", () => {
     expect(ipc.writeWorktreeFile).toHaveBeenCalledWith("a.txt", "h\ntheirs\ntail\n");
     expect(useRepo.getState().conflictView?.result).toBe("h\ntheirs\ntail\n");
     expect(useRepo.getState().conflictChoices["a.txt"]).toEqual({ 0: "theirs" });
+  });
+
+  // ── AI 冲突建议：建议只进内存，应用才写盘 ──
+
+  const openTwoRegionConflict = () => {
+    withConflict();
+    useRepo.setState({
+      conflictView: {
+        path: "a.txt",
+        // 两个冲突区，中间夹一段 clean 上下文
+        versions: {
+          base: "h\nb1\nmid\nb2\ntail\n",
+          ours: "h\nO1\nmid\nO2\ntail\n",
+          theirs: "h\nT1\nmid\nT2\ntail\n",
+        },
+        result: "h\n<<<<<<<\nO1\n=======\nT1\n>>>>>>>\nmid\n<<<<<<<\nO2\n=======\nT2\n>>>>>>>\ntail\n",
+        loading: false,
+      },
+    });
+  };
+
+  it("suggestConflictAi：建议进 conflictSuggestions，且不写盘、不改选区", async () => {
+    openTwoRegionConflict();
+    (ipc.suggestConflictResolutions as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { index: 0, choice: "theirs", reason: "对方修了空指针" },
+      { index: 1, choice: "ours", reason: "我方更新" },
+    ]);
+
+    await useRepo.getState().suggestConflictAi("a.txt");
+
+    expect(useRepo.getState().conflictSuggestions["a.txt"]).toHaveLength(2);
+    // 关键约束：生成阶段绝不碰磁盘，也不改选区
+    expect(ipc.writeWorktreeFile).not.toHaveBeenCalled();
+    expect(useRepo.getState().conflictChoices["a.txt"]).toBeUndefined();
+    expect(useRepo.getState().conflictAi.loading).toBe(false);
+  });
+
+  it("suggestConflictAi：区域划分在前端算好后传给后端（不传整份文件）", async () => {
+    openTwoRegionConflict();
+    await useRepo.getState().suggestConflictAi("a.txt");
+    const [, path, regions] = (ipc.suggestConflictResolutions as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(path).toBe("a.txt");
+    expect(regions.map((r: { index: number }) => r.index)).toEqual([0, 1]);
+    // 带上上下文，但不带整份文件
+    expect(regions[0].context_after).toEqual(["mid"]);
+    expect(regions[0]).not.toHaveProperty("file");
+  });
+
+  it("applyConflictSuggestions：一次写盘、合并进选区，并清掉已用建议", async () => {
+    openTwoRegionConflict();
+    (ipc.readWorktreeFile as ReturnType<typeof vi.fn>).mockResolvedValue(
+      "h\n<<<<<<<\nO1\n=======\nT1\n>>>>>>>\nmid\n<<<<<<<\nO2\n=======\nT2\n>>>>>>>\ntail\n",
+    );
+    useRepo.setState({
+      conflictSuggestions: {
+        "a.txt": [
+          { index: 0, choice: "theirs", reason: "" },
+          { index: 1, choice: "ours", reason: "" },
+        ],
+      },
+    });
+
+    await useRepo.getState().applyConflictSuggestions("a.txt");
+
+    // 两个区一次性写回，不是写两次
+    expect(ipc.writeWorktreeFile).toHaveBeenCalledTimes(1);
+    expect(ipc.writeWorktreeFile).toHaveBeenCalledWith("a.txt", "h\nT1\nmid\nO2\ntail\n");
+    expect(useRepo.getState().conflictChoices["a.txt"]).toEqual({ 0: "theirs", 1: "ours" });
+    expect(useRepo.getState().conflictSuggestions["a.txt"]).toBeUndefined();
+    // 绝不自动 add
+    expect(ipc.stage).not.toHaveBeenCalled();
+  });
+
+  it("applyConflictSuggestions：外部改动过就先确认，确认前不写盘", async () => {
+    openTwoRegionConflict();
+    // 磁盘内容与打开时不一致（用户在编辑器里改过）
+    (ipc.readWorktreeFile as ReturnType<typeof vi.fn>).mockResolvedValue("完全不同的内容");
+    useRepo.setState({
+      conflictSuggestions: { "a.txt": [{ index: 0, choice: "ours", reason: "" }] },
+    });
+
+    await useRepo.getState().applyConflictSuggestions("a.txt");
+    const d = useRepo.getState().dialog!;
+    expect(d.title).toContain("外部修改");
+    expect(ipc.writeWorktreeFile).not.toHaveBeenCalled();
+
+    d.actions[0].run("", false);
+    await vi.waitFor(() => expect(ipc.writeWorktreeFile).toHaveBeenCalledTimes(1));
+  });
+
+  it("applyConflictSuggestions：只覆盖建议里出现的区，其余区保持未决", async () => {
+    openTwoRegionConflict();
+    (ipc.readWorktreeFile as ReturnType<typeof vi.fn>).mockResolvedValue("");
+    useRepo.setState({
+      // 只有区 0 有建议；区 1 应保持冲突标记
+      conflictSuggestions: { "a.txt": [{ index: 0, choice: "theirs", reason: "" }] },
+    });
+    useRepo.setState({ conflictView: { ...useRepo.getState().conflictView!, result: "" } });
+
+    await useRepo.getState().applyConflictSuggestions("a.txt");
+
+    const written = (ipc.writeWorktreeFile as ReturnType<typeof vi.fn>).mock.calls[0][1] as string;
+    expect(written).toContain("T1");
+    expect(written).toContain("<<<<<<<"); // 未决区仍写标准标记
+    expect(useRepo.getState().conflictChoices["a.txt"]).toEqual({ 0: "theirs" });
+  });
+
+  it("suggestAllConflictsAi：串行逐文件，单文件失败隔离", async () => {
+    const conflictStatus = {
+      staged: [],
+      unstaged: [],
+      unmerged: [
+        { path: "a.txt", old_path: null, status: "U" as const },
+        { path: "b.txt", old_path: null, status: "U" as const },
+      ],
+      operation: "merge" as const,
+      branch: "main",
+    };
+    (ipc.getStatus as ReturnType<typeof vi.fn>).mockResolvedValue(conflictStatus);
+    useRepo.setState({ status: conflictStatus });
+    (ipc.conflictVersions as ReturnType<typeof vi.fn>).mockResolvedValue({
+      base: "h\nb\n",
+      ours: "h\nO\n",
+      theirs: "h\nT\n",
+    });
+    let call = 0;
+    (ipc.suggestConflictResolutions as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+      call++;
+      if (call === 1) return [{ index: 0, choice: "ours", reason: "" }];
+      throw { kind: "Api", message: "模型跑偏" };
+    });
+
+    await useRepo.getState().suggestAllConflictsAi();
+
+    // 第一个文件成功、第二个失败，互不影响
+    expect(useRepo.getState().conflictSuggestions["a.txt"]).toHaveLength(1);
+    expect(useRepo.getState().conflictSuggestions["b.txt"]).toBeUndefined();
+    expect(useRepo.getState().conflictAi.failures).toEqual([
+      { path: "b.txt", message: expect.stringContaining("模型跑偏") },
+    ]);
+    expect(useRepo.getState().conflictAi.loading).toBe(false);
+    // 批量也不写盘
+    expect(ipc.writeWorktreeFile).not.toHaveBeenCalled();
+  });
+
+  it("suggestConflictAi：modify/delete 冲突直接拒绝，不发请求", async () => {
+    withConflict();
+    useRepo.setState({
+      conflictView: {
+        path: "a.txt",
+        versions: { base: "h\n", ours: "h\nO\n", theirs: null },
+        result: "",
+        loading: false,
+      },
+    });
+    await useRepo.getState().suggestConflictAi("a.txt");
+    expect(ipc.suggestConflictResolutions).not.toHaveBeenCalled();
+    expect(useRepo.getState().toasts[useRepo.getState().toasts.length - 1]?.text).toContain("文件级");
+  });
+
+  it("discardConflictSuggestions：纯内存丢弃，不影响已选区", async () => {
+    useRepo.setState({
+      conflictSuggestions: { "a.txt": [{ index: 0, choice: "ours", reason: "" }] },
+      conflictChoices: { "a.txt": { 0: "theirs" } },
+    });
+    useRepo.getState().discardConflictSuggestions("a.txt");
+    expect(useRepo.getState().conflictSuggestions["a.txt"]).toBeUndefined();
+    expect(useRepo.getState().conflictChoices["a.txt"]).toEqual({ 0: "theirs" });
+    expect(ipc.writeWorktreeFile).not.toHaveBeenCalled();
+  });
+
+  it("路径不再冲突时，过期建议随刷新清掉", async () => {
+    useRepo.setState({
+      meta: { name: "demo", path: "D:/demo", branch: "main" },
+      conflictSuggestions: { "old.txt": [{ index: 0, choice: "ours", reason: "" }] },
+      conflictChoices: {},
+    });
+    (ipc.getLog as ReturnType<typeof vi.fn>).mockResolvedValue({ commits: [], done: true });
+    (ipc.getBranchSummary as ReturnType<typeof vi.fn>).mockResolvedValue(null);
+    (ipc.getStatus as ReturnType<typeof vi.fn>).mockResolvedValue({
+      staged: [],
+      unstaged: [],
+      unmerged: [],
+      operation: null,
+      branch: "main",
+    });
+    await useRepo.getState().refresh();
+    expect(useRepo.getState().conflictSuggestions["old.txt"]).toBeUndefined();
   });
 });
 

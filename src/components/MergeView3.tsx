@@ -4,8 +4,11 @@
 // clean 区默认无底色（仅一侧改动的结果列给 accent 淡底提示来源）；冲突区三方 bad-soft 打底，
 // 我方列 del 色、对方列 add 色，中央列未决显示占位、已决显示所选内容。
 import { Fragment, useMemo, useRef, useState } from "react";
-import { ArrowLeftRight, Check, ChevronDown, ChevronUp, FileEdit, X } from "lucide-react";
+import { ArrowLeftRight, Check, ChevronDown, ChevronUp, FileEdit, Sparkles, Square, X } from "lucide-react";
 import { useRepo } from "../stores/repo";
+import { aiReady, useAi } from "../stores/ai";
+import { useAppearance } from "../appearance";
+import { aiConflictEligibility, choiceLabel } from "../lib/aiConflict";
 import {
   merge3,
   regionResultLines,
@@ -13,6 +16,7 @@ import {
   type MergeChoice,
   type MergeRegion,
 } from "../lib/merge3";
+import type { ConflictSuggestion } from "../lib/types";
 
 /** 头部工具条：冲突徽标 + 路径 + 文件级动作 + 关闭弹窗 */
 export function ConflictHeaderBar() {
@@ -80,6 +84,14 @@ export function MergeView3() {
   const cv = useRepo((s) => s.conflictView);
   const choicesMap = useRepo((s) => s.conflictChoices);
   const choose = useRepo((s) => s.chooseConflictSide);
+  const suggestionsMap = useRepo((s) => s.conflictSuggestions);
+  const conflictAi = useRepo((s) => s.conflictAi);
+  const suggestAi = useRepo((s) => s.suggestConflictAi);
+  const applySuggestions = useRepo((s) => s.applyConflictSuggestions);
+  const discardSuggestions = useRepo((s) => s.discardConflictSuggestions);
+  const cancelAi = useRepo((s) => s.cancelConflictAi);
+  const aiConfig = useAi((s) => s.config);
+  const openSettings = useAppearance((s) => s.openSettings);
   const file = useMemo(
     () => (cv?.versions ? merge3(cv.versions.base, cv.versions.ours, cv.versions.theirs) : null),
     [cv?.versions],
@@ -95,6 +107,12 @@ export function MergeView3() {
   const pathChoices = choicesMap[cv.path] ?? {};
   const resolved = conflicts.filter((c) => pathChoices[c.index]).length;
   const focusIndex = conflicts.length > 0 ? conflicts[Math.min(cur, conflicts.length - 1)].index : -1;
+  const suggestions = suggestionsMap[cv.path] ?? [];
+  const eligible = aiConflictEligibility(file);
+  const aiOn = aiReady(aiConfig);
+  const generating = conflictAi.loading && conflictAi.path === cv.path;
+  const anyLoading = conflictAi.loading;
+  const suggestionByIndex = new Map(suggestions.map((s) => [s.index, s]));
 
   // 结果列各行号：随选区变化（两者都要会变长），逐区累计
   const resultStarts: number[] = [];
@@ -145,6 +163,23 @@ export function MergeView3() {
           </button>
         </div>
       </div>
+      {conflicts.length > 0 && (
+        <ConflictAiBar
+          path={cv.path}
+          eligible={eligible}
+          aiOn={aiOn}
+          generating={generating}
+          anyLoading={anyLoading}
+          suggestionCount={suggestions.length}
+          onSuggest={() => {
+            if (!aiOn) openSettings();
+            else void suggestAi(cv.path);
+          }}
+          onCancel={() => void cancelAi()}
+          onApply={() => void applySuggestions(cv.path)}
+          onDiscard={() => discardSuggestions(cv.path)}
+        />
+      )}
       <div className="min-h-0 flex-1 overflow-auto">
         <div className="min-w-[680px] pb-2">
           {file.regions.map((r, i) =>
@@ -156,6 +191,7 @@ export function MergeView3() {
                 region={r}
                 resultStart={resultStarts[i]}
                 choice={pathChoices[r.index]}
+                suggestion={suggestionByIndex.get(r.index)}
                 focused={r.index === focusIndex}
                 oursMissing={file.oursMissing}
                 theirsMissing={file.theirsMissing}
@@ -169,6 +205,111 @@ export function MergeView3() {
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * AI 建议条：生成入口 + 审阅动作。
+ *
+ * 刻意把「生成」和「应用」分成两步：建议只进内存，用户看得到每个区选了哪侧、
+ * 为什么这么选，点「应用」才写盘。这样丢弃建议不需要任何 git 操作，
+ * 也不会出现「模型静默重写了文件」这种事后无法重建心智模型的情况。
+ */
+function ConflictAiBar({
+  path,
+  eligible,
+  aiOn,
+  generating,
+  anyLoading,
+  suggestionCount,
+  onSuggest,
+  onCancel,
+  onApply,
+  onDiscard,
+}: {
+  path: string;
+  eligible: { ok: true } | { ok: false; reason: string };
+  aiOn: boolean;
+  generating: boolean;
+  anyLoading: boolean;
+  suggestionCount: number;
+  onSuggest: () => void;
+  onCancel: () => void;
+  onApply: () => void;
+  onDiscard: () => void;
+}) {
+  const disabled = !eligible.ok;
+  return (
+    <div className="flex h-8 shrink-0 items-center gap-2 border-b border-brd bg-panel2/50 px-3 text-[0.65625rem]">
+      <Sparkles size={11} aria-hidden className="shrink-0 text-accent-ink" />
+      <span className="shrink-0 text-dim">AI 建议</span>
+      {!eligible.ok ? (
+        <span className="min-w-0 truncate text-faint" title={eligible.reason}>
+          {eligible.reason}
+        </span>
+      ) : generating ? (
+        <span className="min-w-0 truncate text-faint">正在生成建议…（可随时停止）</span>
+      ) : suggestionCount > 0 ? (
+        <span className="min-w-0 truncate text-faint">
+          已生成 {suggestionCount} 条建议，逐区核对后再应用
+        </span>
+      ) : (
+        <span className="min-w-0 truncate text-faint">
+          让模型为每个冲突区选一侧；结果只作建议，不会自动写盘
+        </span>
+      )}
+      <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        {generating ? (
+          <button
+            className="btn-ghost !h-6 !px-2 text-[0.65625rem]"
+            title="停止生成"
+            onClick={onCancel}
+          >
+            <Square size={10} aria-hidden />
+            停止
+          </button>
+        ) : (
+          <button
+            className="btn-ghost !h-6 !px-2 text-[0.65625rem]"
+            title={
+              !aiOn
+                ? "AI 未配置，点击打开设置"
+                : disabled
+                  ? eligible.reason
+                  : suggestionCount > 0
+                    ? "重新生成建议（会覆盖当前这批）"
+                    : "为这个文件的全部冲突区生成取舍建议"
+            }
+            disabled={aiOn && (disabled || anyLoading)}
+            onClick={onSuggest}
+          >
+            <Sparkles size={11} aria-hidden />
+            {suggestionCount > 0 ? "重新生成" : "生成建议"}
+          </button>
+        )}
+        {suggestionCount > 0 && !generating && (
+          <>
+            <button
+              className="btn-primary !h-6 !px-2 text-[0.65625rem]"
+              title="把建议写入工作区文件（不会自动标记已解决）"
+              onClick={onApply}
+            >
+              <Check size={11} aria-hidden />
+              应用
+            </button>
+            <button
+              className="btn-ghost !h-6 !px-2 text-[0.65625rem]"
+              title={`丢弃这个文件的 AI 建议（不影响已选区）`}
+              onClick={onDiscard}
+            >
+              丢弃
+            </button>
+          </>
+        )}
+      </div>
+      {/* path 只用于 title，避免长路径撑开条 */}
+      <span className="sr-only">{path}</span>
     </div>
   );
 }
@@ -213,6 +354,7 @@ function ConflictRegionBlock({
   focused,
   oursMissing,
   theirsMissing,
+  suggestion,
   onChoose,
   refCb,
 }: {
@@ -222,12 +364,16 @@ function ConflictRegionBlock({
   focused: boolean;
   oursMissing: boolean;
   theirsMissing: boolean;
+  /** AI 对这一区的建议；未生成时为 undefined */
+  suggestion: ConflictSuggestion | undefined;
   onChoose: (index: number, choice: MergeChoice) => void;
   refCb: (el: HTMLDivElement | null) => void;
 }) {
   const chosen = choice ? regionResultLines(region, choice) : null;
   const rows = Math.max(region.ours.lines.length, region.theirs.lines.length, chosen?.length ?? 0, 1);
-  const choiceLabel = choice === "ours" ? "我方" : choice === "theirs" ? "对方" : "两者";
+  const chosenLabel = choice ? choiceLabel(choice) : "";
+  // 建议只在「还没采纳」时提示：已选区与建议一致就不再打扰
+  const showSuggestion = !!suggestion && suggestion.choice !== choice;
   return (
     <div
       ref={refCb}
@@ -245,7 +391,7 @@ function ConflictRegionBlock({
         <div className="flex flex-wrap items-center justify-center gap-2">
           <span className="whitespace-nowrap font-medium text-bad">冲突 {region.index + 1}</span>
           {choice ? (
-            <span className="whitespace-nowrap text-faint">已采用{choiceLabel}</span>
+            <span className="whitespace-nowrap text-faint">已采用{chosenLabel}</span>
           ) : (
             <button
               className="whitespace-nowrap rounded px-1.5 py-0.5 text-accent-ink transition-colors hover:bg-hover"
@@ -264,6 +410,25 @@ function ConflictRegionBlock({
           ← 采用对方
         </button>
       </div>
+      {showSuggestion && (
+        // 建议条：AI 的取舍只作为「提示 + 一键采纳」，不自动改变选区
+        <div className="flex items-start gap-2 border-b border-bad/20 bg-accent-soft/40 px-2 py-1 text-[0.625rem]">
+          <Sparkles size={10} aria-hidden className="mt-0.5 shrink-0 text-accent-ink" />
+          <span className="shrink-0 text-accent-ink">
+            建议采用{choiceLabel(suggestion.choice)}
+          </span>
+          {suggestion.reason && (
+            <span className="min-w-0 flex-1 text-dim">{suggestion.reason}</span>
+          )}
+          <button
+            className="shrink-0 whitespace-nowrap rounded px-1 py-0.5 text-accent-ink transition-colors hover:bg-hover"
+            title={`采纳建议：采用${choiceLabel(suggestion.choice)}`}
+            onClick={() => onChoose(region.index, suggestion.choice)}
+          >
+            采纳
+          </button>
+        </div>
+      )}
       <div className="grid grid-cols-3">
         {/* 我方列（显式定位：中央列可能纵向跨行） */}
         {oursMissing ? (

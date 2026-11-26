@@ -40,6 +40,7 @@ cargo test          # 在 src-tauri/ 下：真实 git + tempfile 构造夹具仓
 
 - **Git 唯一入口：`src-tauri/src/git.rs`**。所有 Git 读写都 spawn 真实 git 进程、解析 porcelain 输出（由此继承用户 gitconfig/hooks/credential helper）；禁止引入 libgit2/gitoxide 作为行为源。
 - **AI 唯一入口：`src-tauri/src/ai.rs`**。网络调用只在这里；提示词构造 / 请求组装 / SSE 解析 / 错误分类一律纯函数（`cargo test` 直测）。API 密钥只经 `src-tauri/src/secrets.rs` 存系统凭据库，**禁止写入 config.json 或回传前端**。AI 功能默认关闭，且只读：不写 git、不占 `write_lock`、不触发仓库刷新。
+- **AI 冲突建议的边界**：冲突区划分归前端 `src/lib/merge3.ts`（唯一权威实现，Rust 侧没有也不该有第二套 diff3），Rust 只接收区数据并返回「选哪一侧」。建议**只进内存**（`conflictSuggestions`），用户点「应用」才由前端写一次工作区文件；**AI 永不 `git add`、永不 `--continue`**，也永不自动改变选区。
 - **前端 IPC 唯一出口：`src/lib/ipc.ts`**。组件禁止直接 `invoke` 裸字符串命令。新增 Tauri 命令三处同步：`commands.rs` 定义 → `src-tauri/src/lib.rs` 的 `invoke_handler` 注册 → `ipc.ts` 加类型化包装。
 - **IPC 类型契约：`src/lib/types.ts`**（与 Rust serde 结构对应；`GitError` 是 `kind/message` tagged enum，前端经 `asGitError` 规整）。`src/stores/repo.ts`（zustand）是前端唯一业务状态源。
 - **图谱 lane 分配：`src/graph/lane.ts`** 纯函数；lane 回收/配色规则以 `docs/design/ui-spec.md` 为准，改行为先改规则再改代码。

@@ -25,6 +25,18 @@ const baseState = {
     loading: false,
   } as CvState,
   conflictChoices: {} as Record<string, Record<number, "ours" | "theirs" | "both">>,
+  conflictSuggestions: {} as Record<string, { index: number; choice: "ours" | "theirs" | "both"; reason: string }[]>,
+  conflictAi: { path: null, loading: false, batch: null, failures: [] } as {
+    path: string | null;
+    loading: boolean;
+    batch: { done: number; total: number } | null;
+    failures: { path: string; message: string }[];
+  },
+  suggestConflictAi: vi.fn(),
+  suggestAllConflictsAi: vi.fn(),
+  applyConflictSuggestions: vi.fn(),
+  discardConflictSuggestions: vi.fn(),
+  cancelConflictAi: vi.fn(),
   resolveTakeFlow: vi.fn(),
   markResolvedFlow: vi.fn(),
   openConflictInEditor: vi.fn(),
@@ -35,6 +47,17 @@ const baseState = {
 
 vi.mock("../stores/repo", () => ({
   useRepo: (selector: (s: typeof baseState) => unknown) => selector(baseState),
+}));
+
+// AI 配置与设置入口：AI 未配置时建议条只显示入口文案，不发起请求
+vi.mock("../stores/ai", () => ({
+  useAi: (selector: (s: { config: null }) => unknown) => selector({ config: null }),
+  aiReady: () => false,
+}));
+
+vi.mock("../appearance", () => ({
+  useAppearance: (selector: (s: { openSettings: () => void }) => unknown) =>
+    selector({ openSettings: () => {} }),
 }));
 
 import { ConflictHeaderBar, MergeView3 } from "./MergeView3";
@@ -49,6 +72,33 @@ describe("三栏合并视图渲染冒烟（SSR + mock store）", () => {
     expect(html).toContain("ours"); // 我方列内容
     expect(html).toContain("theirs"); // 对方列内容
     expect(html).toContain("h"); // clean 区上下文
+  });
+
+  it("AI 建议条：未生成时给入口，生成后逐区给建议与采纳按钮", () => {
+    // 未配置：入口文案在，且不出现「应用」
+    let html = renderToStaticMarkup(<MergeView3 />);
+    expect(html).toContain("AI 建议");
+    expect(html).toContain("生成建议");
+    expect(html).not.toContain(">应用<");
+
+    // 有建议：区级建议条出现，理由可见，已选区与建议一致时不再提示
+    baseState.conflictSuggestions = {
+      "a.txt": [{ index: 0, choice: "theirs", reason: "对方修了这里的空指针" }],
+    };
+    html = renderToStaticMarkup(<MergeView3 />);
+    expect(html).toContain("建议采用对方");
+    expect(html).toContain("对方修了这里的空指针");
+    expect(html).toContain("采纳");
+    expect(html).toContain("应用");
+
+    // 已采纳同一条建议 → 提示条消失（不重复打扰）
+    baseState.conflictChoices = { "a.txt": { 0: "theirs" } };
+    html = renderToStaticMarkup(<MergeView3 />);
+    expect(html).not.toContain("建议采用对方");
+    expect(html).toContain("已采用对方");
+
+    baseState.conflictChoices = {};
+    baseState.conflictSuggestions = {};
   });
 
   it("已选区显示「已采用某侧」，未决占位消失", () => {
