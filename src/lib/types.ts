@@ -130,6 +130,48 @@ export interface AppConfig {
   font_scale: number;
   /** 界面缩放（Ctrl+= / Ctrl+- / Ctrl+0；1 = 100%） */
   zoom: number;
+  /** AI 提交信息生成（默认关闭；密钥不在配置里，见系统凭据库） */
+  ai: AiConfig;
+}
+
+/** AI 配置（config.json 里的部分，不含密钥） */
+export interface AiConfig {
+  enabled: boolean;
+  provider: AiProvider;
+  /** 自定义端点；空串 = 服务商官方地址 */
+  base_url: string;
+  model: string;
+  language: AiLanguage;
+}
+
+export type AiProvider = 'anthropic' | 'openai';
+export type AiLanguage = 'auto' | 'zh' | 'en';
+
+/** 后端 get_ai_config 的返回：配置 + 是否已有密钥（密钥本身永不回传） */
+export interface AiConfigView extends AiConfig {
+  has_key: boolean;
+}
+
+/** 流式生成的推送载荷（后端 AiChunk） */
+export type AiChunk =
+  | { type: 'meta'; files: number; truncated: boolean }
+  | { type: 'delta'; text: string }
+  | { type: 'done' }
+  | { type: 'error'; kind: AiErrorKind; message: string };
+
+export type AiErrorKind =
+  | 'NotConfigured'
+  | 'Auth'
+  | 'RateLimited'
+  | 'Network'
+  | 'Api'
+  | 'Cancelled'
+  | 'NoStagedChanges';
+
+/** 后端 AiError 的序列化形态（与 GitError 同款 {kind, message}） */
+export interface AiError {
+  kind: AiErrorKind;
+  message: string;
 }
 
 /**

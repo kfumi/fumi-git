@@ -1,7 +1,11 @@
 // 类型化 IPC 封装 —— 前端禁止绕过本模块直接 invoke 裸字符串命令
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type {
+  AiChunk,
+  AiConfig,
+  AiConfigView,
+  AiError,
   AppConfig,
   BranchSummary,
   CommitDetail,
@@ -29,6 +33,14 @@ export async function asGitError(e: unknown): Promise<GitError> {
     return e as GitError;
   }
   return { kind: "CommandFailed", message: String(e) };
+}
+
+/** 同 asGitError，但落到 AI 错误类型（未知拒绝值归为 Api） */
+export async function asAiError(e: unknown): Promise<AiError> {
+  if (e && typeof e === "object" && "kind" in e && "message" in e) {
+    return e as AiError;
+  }
+  return { kind: "Api", message: String(e) };
 }
 
 export const ipc = {
@@ -168,6 +180,37 @@ export const ipc = {
   getCompare: (base: string, head: string) => cmd<CompareResult>("get_compare", { base, head }),
   /** 改写 HEAD 提交信息（git commit --amend；已暂存的改动会一并并入） */
   amendMessage: (message: string) => cmd<void>("amend_message", { message }),
+
+  // ── AI 提交信息生成（密钥存系统凭据库，永不回传） ──
+  getAiConfig: () => cmd<AiConfigView>("get_ai_config"),
+  /** 保存配置；apiKey 有值才写入凭据库，clearKey 删除已有密钥 */
+  setAiConfig: (config: AiConfig, apiKey?: string | null, clearKey = false) =>
+    cmd<AiConfigView>("set_ai_config", {
+      config,
+      apiKey: apiKey ?? null,
+      clearKey,
+    }),
+  /** 一次极小的请求，验证 key 与端点；可传未保存的表单值覆盖已保存配置 */
+  testAiConnection: (config?: AiConfig, apiKey?: string | null) =>
+    cmd<void>("test_ai_connection", {
+      config: config ?? null,
+      apiKey: apiKey ?? null,
+    }),
+  /**
+   * 流式生成提交信息。`onChunk` 会收到 meta / delta* / done / error；
+   * 返回的 Promise 在流结束（或失败）时 resolve / reject。
+   */
+  generateCommitMessage: (
+    requestId: number,
+    amend: boolean,
+    onChunk: (chunk: AiChunk) => void,
+  ) => {
+    const channel = new Channel<AiChunk>();
+    channel.onmessage = onChunk;
+    return cmd<void>("generate_commit_message", { requestId, amend, onEvent: channel });
+  },
+  cancelAiGeneration: (requestId: number) =>
+    cmd<void>("cancel_ai_generation", { requestId }),
 };
 
 export function listenRepoChanged(cb: (change: RepoChange) => void): Promise<() => void> {

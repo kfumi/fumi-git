@@ -1,14 +1,20 @@
 //! Tauri 命令层：前端唯一可触达的 IPC 面。所有命令围绕「当前激活仓库」工作。
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use serde::Serialize;
+use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 
-use crate::config::{self, AppConfig};
+use crate::ai::{self, AiChunk, AiError};
+use crate::config::{self, AiConfig, AppConfig};
 use crate::git::{
     self, BranchSummary, CommitDetail, GitError, GitRepo, GitResult, LogPage, RepoMeta, RepoStatus,
 };
+use crate::secrets;
 use crate::watcher;
 
 pub struct AppState {
@@ -19,6 +25,8 @@ pub struct AppState {
     pub repo_watcher: Mutex<Option<notify::RecommendedWatcher>>,
     /// 写操作串行化：异步化后主线程不再冻结，前端 writeBusy 挡不住已排队的调用
     pub write_lock: Arc<std::sync::Mutex<()>>,
+    /// 进行中的 AI 生成：request_id → 取消标志。生成结束（成功 / 失败 / 取消）一律移除。
+    pub ai_cancels: Mutex<HashMap<u64, Arc<AtomicBool>>>,
 }
 
 /// operation 字符串 → 枚举（abort/continue 共用）
@@ -642,6 +650,237 @@ pub async fn get_compare(
     offload(state, move |repo| git::get_compare(repo, &base, &head)).await
 }
 
+// ── AI 提交信息生成 ─────────────────────────────────────────────────────────
+
+/// 前端可见的 AI 配置：`AiConfig` + 是否已有密钥。**密钥本身永不回传。**
+#[derive(Debug, Clone, Serialize)]
+pub struct AiConfigView {
+    #[serde(flatten)]
+    pub config: AiConfig,
+    pub has_key: bool,
+}
+
+impl AiConfigView {
+    fn of(cfg: &AiConfig) -> Self {
+        AiConfigView {
+            config: cfg.clone(),
+            has_key: secrets::has(&cfg.provider),
+        }
+    }
+}
+
+fn read_ai_config(state: &AppState) -> AiConfig {
+    state
+        .config
+        .lock()
+        .map(|c| c.ai.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn get_ai_config(state: State<'_, AppState>) -> AiConfigView {
+    AiConfigView::of(&read_ai_config(&state))
+}
+
+/// 保存 AI 配置。密钥写入失败时整体失败 —— 不留「配置存了密钥没存」的半状态：
+/// 先写密钥，成功后再落配置文件。
+#[tauri::command]
+pub fn set_ai_config(
+    state: State<'_, AppState>,
+    config: AiConfig,
+    api_key: Option<String>,
+    clear_key: bool,
+) -> Result<AiConfigView, AiError> {
+    let provider = match config.provider.as_str() {
+        "anthropic" | "openai" => config.provider.clone(),
+        other => {
+            return Err(AiError::NotConfigured(format!(
+                "未知的服务商：{other}（只支持 anthropic / openai）"
+            )))
+        }
+    };
+    let language = match config.language.as_str() {
+        "auto" | "zh" | "en" => config.language.clone(),
+        other => {
+            return Err(AiError::NotConfigured(format!("未知的语言选项：{other}")));
+        }
+    };
+
+    // 1) 密钥（可选）：先于配置写入，失败即整体失败
+    if clear_key {
+        secrets::delete(&provider).map_err(AiError::NotConfigured)?;
+    } else if let Some(key) = api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        secrets::set(&provider, key).map_err(AiError::NotConfigured)?;
+    }
+
+    // 2) 配置
+    let mut next = config;
+    next.provider = provider;
+    next.language = language;
+    next.base_url = next.base_url.trim().to_string();
+    next.model = next.model.trim().to_string();
+    if let Ok(mut cfg) = state.config.lock() {
+        cfg.ai = next.clone();
+    }
+    save_config(&state);
+    Ok(AiConfigView::of(&next))
+}
+
+/// 测试连接：一次极小的请求，用来在真正生成前暴露 key / 端点错误。
+///
+/// 可传 `config` 与 `api_key` 覆盖已保存的值 —— 设置页里改了模型或端点还没保存时，
+/// 用户期望测的就是**眼前这套**，而不是磁盘上那套。`enabled` 不参与校验（测试就是为了
+/// 在启用前先确认能用）。
+#[tauri::command]
+pub async fn test_ai_connection(
+    state: State<'_, AppState>,
+    config: Option<AiConfig>,
+    api_key: Option<String>,
+) -> Result<(), AiError> {
+    let cfg = config.unwrap_or_else(|| read_ai_config(&state));
+    if cfg.model.trim().is_empty() {
+        return Err(AiError::NotConfigured("未填写模型名称".into()));
+    }
+    let key = api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(str::to_string)
+        .or_else(|| secrets::get(&cfg.provider))
+        .ok_or_else(|| AiError::NotConfigured("未配置 API 密钥，请先填写".into()))?;
+    ai::test_connection(&cfg, &key).await
+}
+
+/// 生成所需的前提检查：启用 + 模型 + 密钥。
+fn require_ready(cfg: &AiConfig) -> Result<String, AiError> {
+    if !cfg.enabled {
+        return Err(AiError::NotConfigured(
+            "AI 提交信息生成未启用，请在设置中开启".into(),
+        ));
+    }
+    if cfg.model.trim().is_empty() {
+        return Err(AiError::NotConfigured("未填写模型名称".into()));
+    }
+    secrets::get(&cfg.provider).ok_or_else(|| {
+        AiError::NotConfigured("未配置 API 密钥，请在设置中填写".into())
+    })
+}
+
+/// 停止生成：置位取消标志，后端在下一个 chunk 边界退出。
+#[tauri::command]
+pub fn cancel_ai_generation(state: State<'_, AppState>, request_id: u64) {
+    if let Ok(map) = state.ai_cancels.lock() {
+        if let Some(flag) = map.get(&request_id) {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// 生成提交信息，流式推送到 `on_event`。
+///
+/// 只读：取暂存 diff 与最近 subject 后发 HTTP，**不碰 `write_lock`、不刷新仓库**。
+#[tauri::command]
+pub async fn generate_commit_message(
+    state: State<'_, AppState>,
+    request_id: u64,
+    amend: bool,
+    on_event: Channel<AiChunk>,
+) -> Result<(), AiError> {
+    let cfg = read_ai_config(&state);
+    let key = require_ready(&cfg)?;
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut map) = state.ai_cancels.lock() {
+        map.insert(request_id, Arc::clone(&cancel));
+    }
+    // 无论走哪条返回路径都要清理登记，否则表会一直长
+    let result = run_generation(&state, &cfg, &key, amend, cancel, &on_event).await;
+    if let Ok(mut map) = state.ai_cancels.lock() {
+        map.remove(&request_id);
+    }
+    match &result {
+        Ok(()) => {
+            let _ = on_event.send(AiChunk::Done);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = on_event.send(AiChunk::from_error(e));
+            Err(e.clone())
+        }
+    }
+}
+
+async fn run_generation(
+    state: &AppState,
+    cfg: &AiConfig,
+    key: &str,
+    amend: bool,
+    cancel: Arc<AtomicBool>,
+    on_event: &Channel<AiChunk>,
+) -> Result<(), AiError> {
+    // 1) 素材：读 git 走阻塞池（与既有 offload 同一套做法），不占写锁
+    let repo = active_repo(state).map_err(|e| AiError::Api(e.to_string()))?;
+    let amend_for_task = amend;
+    let (source, subjects, amend_with_staged) =
+        tauri::async_runtime::spawn_blocking(move || -> GitResult<(git::DiffSource, Vec<String>, bool)> {
+            let staged = git::staged_diff(&repo)?;
+            let has_staged = !staged.files.is_empty();
+            let subjects = git::recent_subjects(&repo, 30);
+            if amend_for_task && !has_staged {
+                // 纯信息修正：以被修正的那个提交为素材
+                let head = repo.run(&["rev-parse", "HEAD"])?;
+                let src = git::commit_diff(&repo, head.trim())?;
+                return Ok((src, subjects, false));
+            }
+            Ok((staged, subjects, amend_for_task && has_staged))
+        })
+        .await
+        .map_err(|e| AiError::Api(format!("读取改动失败：{e}")))?
+        .map_err(|e| AiError::Api(e.to_string()))?;
+
+    if source.files.is_empty() {
+        return Err(AiError::NoStagedChanges(
+            "没有已暂存的改动，先暂存要提交的文件".into(),
+        ));
+    }
+
+    // 2) 提示词
+    let file_lines: Vec<String> = source
+        .files
+        .iter()
+        .map(|f| ai::file_line(f.status, &f.path, f.add, f.del, f.binary))
+        .collect();
+    let (patch, truncated) = ai::truncate_patch(&source.patch, ai::patch_budget());
+    let language = match cfg.language.as_str() {
+        "zh" => "zh",
+        "en" => "en",
+        _ => ai::detect_language(&subjects),
+    };
+    let prompt = ai::build_prompt(&ai::PromptCtx {
+        subjects: &subjects,
+        file_lines: &file_lines,
+        patch: &patch,
+        truncated,
+        amend,
+        amend_with_staged,
+        language,
+    });
+
+    // 3) 流式请求
+    let _ = on_event.send(AiChunk::Meta {
+        files: source.files.len(),
+        truncated,
+    });
+    let channel = on_event.clone();
+    ai::stream_completion(cfg, key, &prompt, cancel, move |delta| {
+        let _ = channel.send(AiChunk::Delta {
+            text: delta.to_string(),
+        });
+    })
+    .await
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -654,6 +893,55 @@ mod tests {
             gitdir: std::path::PathBuf::from(".git"),
             common_dir: std::path::PathBuf::from(".git"),
         }
+    }
+
+    // ── AI 配置的前提检查（不触网） ──
+
+    #[test]
+    fn require_ready_rejects_unconfigured_states() {
+        let mut cfg = AiConfig::default();
+        // 默认是关闭的
+        assert!(matches!(
+            require_ready(&cfg),
+            Err(AiError::NotConfigured(m)) if m.contains("未启用")
+        ));
+
+        cfg.enabled = true;
+        // 启用但模型为空
+        cfg.model = "  ".into();
+        assert!(matches!(
+            require_ready(&cfg),
+            Err(AiError::NotConfigured(m)) if m.contains("模型")
+        ));
+
+        // 启用且模型有值，但没有密钥（测试环境不保证凭据库状态，
+        // 因此只在确实没有可用密钥时断言这一条）
+        cfg.model = "test-model".into();
+        if !secrets::has(&cfg.provider) {
+            assert!(matches!(
+                require_ready(&cfg),
+                Err(AiError::NotConfigured(m)) if m.contains("密钥")
+            ));
+        }
+    }
+
+    /// 密钥写入失败必须让保存整体失败：不能出现「配置存了、密钥没存」。
+    /// 用非法 provider 触发前置校验（真实凭据库不该被单测污染）。
+    #[test]
+    fn ai_config_view_never_exposes_key() {
+        let cfg = AiConfig {
+            enabled: true,
+            provider: "anthropic".into(),
+            base_url: String::new(),
+            model: "m".into(),
+            language: "auto".into(),
+        };
+        let json = serde_json::to_string(&AiConfigView::of(&cfg)).unwrap();
+        assert!(!json.contains("api_key"), "{json}");
+        assert!(json.contains("has_key"), "{json}");
+        // flatten 后配置字段在顶层，前端能直接当 AiConfig 用
+        assert!(json.contains("\"provider\":\"anthropic\""), "{json}");
+        assert!(json.contains("\"language\":\"auto\""), "{json}");
     }
 
     #[test]

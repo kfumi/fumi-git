@@ -106,6 +106,13 @@ beforeEach(() => {
       mono_font: null,
       font_scale: 1,
       zoom: 1,
+      ai: {
+        enabled: false,
+        provider: "anthropic",
+        base_url: "",
+        model: "claude-sonnet-5-5",
+        language: "auto",
+      },
     },
     meta: null,
     commits: [],

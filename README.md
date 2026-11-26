@@ -12,7 +12,8 @@
 
 - **形态**：Tauri 2 桌面应用（Rust 后端 + React 19 前端）
 - **Git 接入**：git CLI 是唯一后端（spawn 子进程 + porcelain 解析），行为与你本机的 git 完全一致
-- **本地优先**：不绑定任何账号或云服务，直接打开本地仓库目录即可使用
+- **本地优先**：不绑定任何账号或云服务，直接打开本地仓库目录即可使用。AI 提交信息生成**默认关闭**，
+  开启后密钥存进系统凭据库（不进配置文件）
 - **首发平台**：Windows（架构保持平台中立，跨平台只差打包层）
 - **许可**：Apache-2.0
 
@@ -91,6 +92,14 @@ FumiGit 的两条硬约束：
 - 监听 `.git` 与工作区：终端或其他工具改了仓库，自动刷新（500ms 防抖）
 - 侧栏宽度像素级拖拽并持久化，右栏按上下文显隐
 
+### AI 提交信息（默认关闭）
+
+- 提交框一键「生成」：读已暂存改动 + 最近提交风格，流式写回输入框，可随时「停止」
+- 生成前草稿自动快照，不满意可「撤销生成」恢复
+- 支持 Anthropic Messages API 与 OpenAI 兼容端点（DeepSeek / Ollama 等）
+- 密钥存系统凭据库（Windows 凭据管理器 / macOS 钥匙串 / Linux Secret Service），不进配置文件
+- **只写输入框，不自动提交**；不写 git、不占写锁、不触发仓库刷新
+
 ## 架构
 
 ```
@@ -105,6 +114,8 @@ React 19 前端
 Rust 后端（src-tauri）
   commands.rs   Tauri 命令层，参数校验与 GitError 规整
   git.rs        git 子进程封装（唯一 Git 入口）
+  ai.rs         AI 提示词 / SSE 解析 / 流式 HTTP（纯函数可测）
+  secrets.rs    API 密钥 → 系统凭据库
   watcher.rs    .git 目录监听 → repo-changed 事件
   config.rs     应用配置与最近仓库
 ```

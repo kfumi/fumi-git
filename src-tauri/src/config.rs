@@ -10,6 +10,32 @@ pub struct RepoEntry {
     pub last_opened: i64,
 }
 
+/// AI 提交信息生成配置。**密钥不在这里** —— 见 `secrets.rs`（系统凭据库）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiConfig {
+    pub enabled: bool,
+    /// anthropic | openai
+    pub provider: String,
+    /// 自定义端点；空 = 服务商官方地址
+    pub base_url: String,
+    pub model: String,
+    /// auto | zh | en
+    pub language: String,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        AiConfig {
+            enabled: false,
+            provider: "anthropic".into(),
+            base_url: String::new(),
+            model: "claude-sonnet-5-5".into(),
+            language: "auto".into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -24,6 +50,8 @@ pub struct AppConfig {
     pub font_scale: f32,
     /// 界面缩放因子（webview setZoom；1.0 = 100%）
     pub zoom: f32,
+    /// AI 提交信息生成（默认关闭）
+    pub ai: AiConfig,
 }
 
 impl Default for AppConfig {
@@ -35,6 +63,7 @@ impl Default for AppConfig {
             mono_font: None,
             font_scale: 1.0,
             zoom: 1.0,
+            ai: AiConfig::default(),
         }
     }
 }
@@ -140,5 +169,36 @@ mod tests {
         assert_eq!(loaded.mono_font.as_deref(), Some("cascadia"));
         assert_eq!(loaded.font_scale, 1.15);
         assert_eq!(loaded.zoom, 1.2);
+    }
+
+    #[test]
+    fn ai_config_defaults_and_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.json");
+        // 旧配置（无 ai 字段）加载 → 默认值，且功能默认关闭
+        std::fs::write(&p, r#"{"recent_repos":[],"theme":"dark"}"#).unwrap();
+        let legacy = load(&p);
+        assert!(!legacy.ai.enabled);
+        assert_eq!(legacy.ai.provider, "anthropic");
+        assert_eq!(legacy.ai.base_url, "");
+        assert_eq!(legacy.ai.model, "claude-sonnet-5-5");
+        assert_eq!(legacy.ai.language, "auto");
+
+        let mut cfg = legacy;
+        cfg.ai.enabled = true;
+        cfg.ai.provider = "openai".into();
+        cfg.ai.base_url = "http://localhost:11434/v1".into();
+        cfg.ai.model = "qwen3".into();
+        cfg.ai.language = "zh".into();
+        save(&p, &cfg);
+        let loaded = load(&p);
+        assert!(loaded.ai.enabled);
+        assert_eq!(loaded.ai.provider, "openai");
+        assert_eq!(loaded.ai.base_url, "http://localhost:11434/v1");
+        assert_eq!(loaded.ai.model, "qwen3");
+        assert_eq!(loaded.ai.language, "zh");
+        // 密钥绝不落进配置文件
+        let raw = std::fs::read_to_string(&p).unwrap();
+        assert!(!raw.contains("api_key"), "配置文件不应出现 api_key 字段");
     }
 }

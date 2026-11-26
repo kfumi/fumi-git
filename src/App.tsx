@@ -9,6 +9,7 @@ import { listenRepoChanged } from "./lib/ipc";
 import { useRepo } from "./stores/repo";
 import { useTheme } from "./theme";
 import { useAppearance, ZOOM } from "./appearance";
+import { useAi } from "./stores/ai";
 import { Sidebar } from "./components/Sidebar";
 import { Toolbar } from "./components/Toolbar";
 import { MainArea } from "./components/MainArea";
@@ -59,6 +60,8 @@ export default function App() {
         useAppearance.getState().hydrate(cfg);
       }
     });
+    // AI 配置独立于仓库：与仓库 hydrate 并行，失败不阻塞主流程
+    void useAi.getState().hydrate();
     const un = listenRepoChanged((change) => void useRepo.getState().applyRepoChange(change));
     return () => {
       void un.then((f) => f());

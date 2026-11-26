@@ -1,8 +1,10 @@
 // 右上：提交详情（元信息 + 文件列表，点击文件 → 右下 diff tab）
 // 中栏「改动」tab：工作区（暂存/提交）
 import { useEffect, useState } from "react";
-import { Check, ChevronDown, ChevronRight, CircleCheck, GitCommitHorizontal, LoaderCircle } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, CircleCheck, GitCommitHorizontal, LoaderCircle, Sparkles, Square } from "lucide-react";
 import { useRepo, OPERATION_LABEL } from "../stores/repo";
+import { aiErrorText, aiReady, useAi } from "../stores/ai";
+import { useAppearance } from "../appearance";
 import { ipc } from "../lib/ipc";
 import { absTime, avatarColor } from "../lib/format";
 import type { FileEntry, FileStat } from "../lib/types";
@@ -200,6 +202,18 @@ export function ChangesPanel() {
   const [submitting, setSubmitting] = useState(false);
   // 修正上一次提交（--amend）：勾选时若无输入则预填 HEAD 原信息；提交后自动复位
   const [amend, setAmend] = useState(false);
+  // AI 生成：流式状态在 ai store，草稿快照留在组件里（它只对本次生成有意义）
+  const aiConfig = useAi((s) => s.config);
+  const aiStatus = useAi((s) => s.status);
+  const aiGenerate = useAi((s) => s.generate);
+  const aiCancel = useAi((s) => s.cancel);
+  const aiTruncated = useAi((s) => s.truncated);
+  const pushToast = useRepo((s) => s.pushToast);
+  const openSettings = useAppearance((s) => s.openSettings);
+  const generating = aiStatus === "streaming";
+  const aiOn = aiReady(aiConfig);
+  /** 生成前的草稿；null = 当前没有可撤销的生成 */
+  const [draftBeforeAi, setDraftBeforeAi] = useState<string | null>(null);
   // 已暂存/未暂存整块折叠；冲突组不折叠（操作进行中的紧迫态）
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(loadCollapsedGroups);
   const toggleGroup = (g: "staged" | "unstaged") =>
@@ -343,7 +357,13 @@ export function ChangesPanel() {
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Enter" && e.ctrlKey && message.trim() && !submitting) {
+      if (
+        e.key === "Enter" &&
+        e.ctrlKey &&
+        message.trim() &&
+        !submitting &&
+        !generating
+      ) {
         void doCommit();
       }
     };
@@ -363,6 +383,35 @@ export function ChangesPanel() {
     }
   };
 
+  // AI 生成：生成前快照原草稿（成功后「撤销生成」用它恢复）
+  const startGenerate = async () => {
+    if (generating) return;
+    // 连续生成时保留最早那份快照：用户没动过手，「撤销」就该回到他自己写的东西，
+    // 而不是回到上一次 AI 的产出。用户一旦编辑，onChange 已把快照清掉，这里会重新取。
+    const snapshot = draftBeforeAi ?? message;
+    setDraftBeforeAi(snapshot);
+    setMessage("");
+    const outcome = await aiGenerate(amend, (text) => {
+      // 流式文本直接追加到草稿；用函数式更新避免闭包拿到旧值
+      setMessage((prev) => prev + text);
+    });
+    // 用户主动停止：保留已生成的部分，撤销入口仍在（否则「停止」等于白等）
+    if (outcome === "cancelled") return;
+    if (outcome === "error") {
+      // 失败：恢复原草稿，避免留下半截文本
+      setMessage(snapshot);
+      setDraftBeforeAi(null);
+      const err = useAi.getState().error;
+      pushToast("err", err ? aiErrorText(err) : "生成失败");
+    }
+  };
+
+  const undoGenerate = () => {
+    if (draftBeforeAi === null) return;
+    setMessage(draftBeforeAi);
+    setDraftBeforeAi(null);
+  };
+
   const doCommit = async () => {
     setSubmitting(true);
     const ok = await commit(message, amend);
@@ -370,6 +419,7 @@ export function ChangesPanel() {
     if (ok) {
       setMessage("");
       setAmend(false);
+      setDraftBeforeAi(null);
     }
   };
 
@@ -384,6 +434,8 @@ export function ChangesPanel() {
     );
   // amend 允许零暂存（纯信息修正）；普通提交必须有已暂存改动
   const canCommit = (amend || status.staged.length > 0) && message.trim().length > 0;
+  // 生成需要素材：普通提交看暂存区；amend 在暂存区为空时以被修正的提交为素材
+  const canGenerate = amend || status.staged.length > 0;
   const total = status.staged.length + status.unstaged.length + status.unmerged.length;
 
   return (
@@ -542,16 +594,78 @@ export function ChangesPanel() {
       <div className="shrink-0 border-t border-brd bg-panel px-3 pb-3 pt-2.5">
         {/* 提交框做成一张「写」的卡片：标题行 + 无边框输入区，焦点由整卡描边承担 */}
         <div className="overflow-hidden rounded-xl border border-brd bg-panel2/60 transition-colors focus-within:border-accent focus-within:shadow-[0_0_0_3px_var(--accent-soft)]">
-          <div className="flex items-center justify-between border-b border-brd-soft px-3 py-1.5 text-[0.59375rem] tracking-[0.12em] text-faint">
-            <span>{amend ? "修正提交信息" : "提交信息"}</span>
-            <span className="font-mono tracking-normal">{status.branch}</span>
+          <div className="flex items-center justify-between gap-2 border-b border-brd-soft px-3 py-1.5 text-[0.59375rem] tracking-[0.12em] text-faint">
+            <span className="shrink-0">{amend ? "修正提交信息" : "提交信息"}</span>
+            <div className="flex min-w-0 items-center gap-2">
+              {draftBeforeAi !== null && !generating && (
+                <button
+                  onClick={undoGenerate}
+                  title="恢复到生成前的草稿"
+                  className="shrink-0 rounded px-1 py-0.5 text-[0.59375rem] tracking-normal text-accent-ink transition-colors hover:bg-hover"
+                >
+                  撤销生成
+                </button>
+              )}
+              {aiTruncated && !generating && (
+                <span
+                  className="shrink-0 text-[0.59375rem] tracking-normal text-warn"
+                  title="改动过多，只把前面若干个文件发给了模型"
+                >
+                  已截断
+                </span>
+              )}
+              <button
+                onClick={() => {
+                  if (generating) void aiCancel();
+                  else if (!aiOn) openSettings();
+                  else void startGenerate();
+                }}
+                // 未配置时**不**禁用：点击直接打开设置，这是唯一的发现入口
+                disabled={!generating && aiOn && !canGenerate}
+                title={
+                  generating
+                    ? "停止生成"
+                    : !aiConfig
+                      ? "AI 提交信息生成未配置，点击打开设置"
+                      : !aiConfig.enabled
+                        ? "AI 提交信息生成未启用，点击打开设置"
+                        : !aiConfig.has_key
+                          ? "未配置 API 密钥，点击打开设置"
+                          : !canGenerate
+                            ? "先暂存要提交的文件"
+                            : "根据已暂存改动生成提交信息"
+                }
+                className="btn-ghost !h-6 shrink-0 !px-2 text-[0.59375rem] tracking-normal"
+              >
+                {generating ? (
+                  <>
+                    <Square size={10} aria-hidden />
+                    停止
+                  </>
+                ) : (
+                  <>
+                    <Sparkles size={11} aria-hidden />
+                    生成
+                  </>
+                )}
+              </button>
+              <span className="shrink-0 font-mono tracking-normal">{status.branch}</span>
+            </div>
           </div>
           <textarea
             value={message}
-            onChange={(e) => setMessage(e.target.value)}
+            onChange={(e) => {
+              setMessage(e.target.value);
+              // 用户一旦自己改，就不再是「AI 的产出」，撤销入口随之消失
+              if (draftBeforeAi !== null) setDraftBeforeAi(null);
+            }}
+            readOnly={generating}
             rows={3}
-            placeholder="描述这次改动…"
-            className="w-full resize-none bg-transparent px-3 py-2 text-xs leading-relaxed text-ink outline-none placeholder:text-faint"
+            placeholder={generating ? "正在生成…" : "描述这次改动…"}
+            className={
+              "w-full resize-none bg-transparent px-3 py-2 text-xs leading-relaxed text-ink outline-none placeholder:text-faint" +
+              (generating ? " cursor-default text-dim" : "")
+            }
           />
         </div>
         <div className="mt-2 flex items-center gap-2">
@@ -575,7 +689,7 @@ export function ChangesPanel() {
         </div>
         <div className="mt-2 flex items-center gap-2">
           <button
-            disabled={!canCommit || submitting}
+            disabled={!canCommit || submitting || generating}
             onClick={() => void doCommit()}
             className="btn-primary h-8 shrink-0 px-3"
           >

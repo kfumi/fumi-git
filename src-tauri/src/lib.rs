@@ -1,6 +1,8 @@
+mod ai;
 mod commands;
 mod config;
 mod git;
+mod secrets;
 mod watcher;
 
 use tauri::Manager;
@@ -20,6 +22,7 @@ pub fn run() {
                 active: std::sync::Mutex::new(None),
                 repo_watcher: std::sync::Mutex::new(None),
                 write_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
+                ai_cancels: std::sync::Mutex::new(std::collections::HashMap::new()),
             });
             Ok(())
         })
@@ -91,6 +94,11 @@ pub fn run() {
             commands::cherry_pick_skip,
             commands::cherry_pick_keep,
             commands::get_compare,
+            commands::get_ai_config,
+            commands::set_ai_config,
+            commands::test_ai_connection,
+            commands::generate_commit_message,
+            commands::cancel_ai_generation,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

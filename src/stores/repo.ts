@@ -5,6 +5,7 @@ import { asGitError, ipc } from "../lib/ipc";
 import { parseConflictBlocks } from "../lib/conflict";
 import { buildMergedContent, merge3, type MergeChoice } from "../lib/merge3";
 import { authorStatsOf, type AuthorStat } from "../lib/filterMenu";
+import { useAi } from "./ai";
 import type {
   AppConfig,
   BranchSummary,
@@ -1491,6 +1492,8 @@ export const useRepo = create<RepoState>((set, get) => ({
   openRepo: async (path) => {
     try {
       const meta = await ipc.openRepo(path);
+      // 生成中的 AI 请求属于上一个仓库：切换时必须失效，否则它的流会写进新仓库的提交框
+      useAi.getState().reset();
       set({
         meta,
         commits: [],
@@ -1544,7 +1547,9 @@ export const useRepo = create<RepoState>((set, get) => ({
     set({ config: await ipc.getConfig() });
   },
 
-  closeRepo: () =>
+  closeRepo: () => {
+    // 关仓库同样让 AI 请求失效（生成中的流不该在欢迎页后台继续跑）
+    useAi.getState().reset();
     set({
       meta: null,
       commits: [],
@@ -1574,7 +1579,8 @@ export const useRepo = create<RepoState>((set, get) => ({
       conflictDialogOpen: false,
       compare: null,
       lastWriteAt: 0,
-    }),
+    });
+  },
 
   loadMore: async () => {
     const { meta, commits, logDone, loadingMore, logFilter } = get();

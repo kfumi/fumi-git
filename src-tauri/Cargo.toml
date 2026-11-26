@@ -24,6 +24,20 @@ tauri-plugin-dialog = "2"
 notify = "8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# AI 提交信息生成：只开 JSON + 流式 + rustls（不用 native-tls，保持平台中立）
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
+# 取消生成需要在等待响应流的同时轮询取消标志（select! + interval）
+tokio = { version = "1", features = ["macros", "time"] }
+
+# 系统凭据库：按平台分别声明后端，避免 Linux 上被迫引入 dbus
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service"] }
 
 [dev-dependencies]
 tempfile = "3"

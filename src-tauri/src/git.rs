@@ -532,6 +532,38 @@ pub struct CommitDetail {
     pub patch: Option<String>,
 }
 
+/// numstat 的重命名路径 → (新路径, 旧路径)。
+///
+/// git 有三种形态，只有第一种能靠「以 `{` 开头」识别：
+///
+/// | 输入 | 含义 |
+/// |---|---|
+/// | `old.txt => new.txt` | 根目录改名，整条路径都变 |
+/// | `src/{aaa.txt => bbb.txt}` | 同目录改名，公共前缀 `src/` 在花括号外 |
+/// | `src/{old => new}/f.txt` | 目录改名，公共后缀 `/f.txt` 在花括号外 |
+///
+/// 后两种的花括号**不在行首**，所以必须先在整条路径里找 `{...}` 段，
+/// 再用段外的前缀/后缀还原两侧的完整路径。
+fn split_rename_path(p: &str) -> Option<(String, String)> {
+    // 形态 2/3：花括号包住变化的那一段
+    if let (Some(open), Some(close)) = (p.find('{'), p.find('}')) {
+        if open < close {
+            let prefix = &p[..open];
+            let suffix = &p[close + 1..];
+            let inner = &p[open + 1..close];
+            if let Some((o, n)) = inner.split_once(" => ") {
+                return Some((
+                    format!("{prefix}{n}{suffix}"),
+                    format!("{prefix}{o}{suffix}"),
+                ));
+            }
+        }
+    }
+    // 形态 1：整条路径 `old => new`（无花括号）
+    p.split_once(" => ")
+        .map(|(o, n)| (n.to_string(), o.to_string()))
+}
+
 fn parse_numstat(raw: &str) -> Vec<FileStat> {
     let mut files = Vec::new();
     for line in raw.lines() {
@@ -546,20 +578,9 @@ fn parse_numstat(raw: &str) -> Vec<FileStat> {
             (Ok(x), Ok(y)) => (x, y, false),
             _ => (0, 0, true),
         };
-        let (path, old_path, status) = if let Some(both) = p.strip_prefix('{') {
-            // `{old => new}` 段内重命名 / `old => new` 整路径重命名
-            match both.split_once(" => ") {
-                Some((o, n)) if n.ends_with('}') => (
-                    n.trim_end_matches('}').to_string(),
-                    Some(o.to_string()),
-                    'R',
-                ),
-                _ => (p.to_string(), None, 'M'),
-            }
-        } else if let Some((o, n)) = p.split_once(" => ") {
-            (n.to_string(), Some(o.to_string()), 'R')
-        } else {
-            (p.to_string(), None, 'M')
+        let (path, old_path, status) = match split_rename_path(p) {
+            Some((new, old)) => (new, Some(old), 'R'),
+            None => (p.to_string(), None, 'M'),
         };
         files.push(FileStat {
             path,
@@ -983,6 +1004,83 @@ pub fn commit(repo: &GitRepo, message: &str, amend: bool) -> GitResult<String> {
 /// HEAD 的完整提交信息（%B 原文，含空行与 body）；「修正上一次提交」预填用。
 pub fn last_commit_message(repo: &GitRepo) -> GitResult<String> {
     Ok(repo.run(&["log", "-1", "--pretty=%B"])?.trim_end().to_string())
+}
+
+// ── AI 提交信息生成的素材（只读） ───────────────────────────────────────────
+
+/// 一份 diff 的文件统计 + 统一 patch。`staged_diff` 与 `commit_diff` 共用。
+#[derive(Debug, Clone, Serialize)]
+pub struct DiffSource {
+    pub files: Vec<FileStat>,
+    pub patch: String,
+}
+
+/// 已暂存改动（index vs HEAD）的文件统计与 patch。
+///
+/// 走 `diff --cached --raw --numstat --patch -M`，与 `get_compare` 同一条解析路径
+/// （段序 raw → numstat → patch）。空仓库（unborn HEAD）下 git 以空树为基准，
+/// 因此首次提交前也能拿到新增文件的完整 patch。
+pub fn staged_diff(repo: &GitRepo) -> GitResult<DiffSource> {
+    // `--no-color` / `--no-ext-diff` 是必须的：用户的 `color.ui=always` 或
+    // `diff.external` 会把 ANSI 转义或外部工具的改写结果塞进 patch，污染提示词。
+    let raw = repo.run(&[
+        "diff",
+        "--cached",
+        "--raw",
+        "--numstat",
+        "--patch",
+        "-M",
+        "--no-color",
+        "--no-ext-diff",
+    ])?;
+    let (files, patch) = parse_show_raw_numstat_patch(&raw);
+    Ok(DiffSource {
+        files,
+        patch: patch.unwrap_or_default(),
+    })
+}
+
+/// 某个提交自身的改动（相对其父提交）。amend 且暂存区为空时作为生成素材。
+pub fn commit_diff(repo: &GitRepo, rev: &str) -> GitResult<DiffSource> {
+    let safe = rev.trim();
+    if safe.is_empty() || !safe.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(GitError::CommandFailed("非法提交哈希".into()));
+    }
+    let raw = repo.run(&[
+        "show",
+        "--format=",
+        "--raw",
+        "--numstat",
+        "--patch",
+        "-M",
+        "--no-color",
+        "--no-ext-diff",
+        safe,
+    ])?;
+    let (files, patch) = parse_show_raw_numstat_patch(&raw);
+    Ok(DiffSource {
+        files,
+        patch: patch.unwrap_or_default(),
+    })
+}
+
+/// 最近若干条提交的 subject（新 → 旧，排除合并提交），供提示词模仿本仓库风格。
+/// 空仓库没有 HEAD 时返回空 vec —— 生成流程不应因此失败。
+pub fn recent_subjects(repo: &GitRepo, n: usize) -> Vec<String> {
+    if n == 0 || !repo.head_exists() {
+        return Vec::new();
+    }
+    let count = format!("-n{n}");
+    match repo.run(&["log", &count, "--no-merges", "--format=%s"]) {
+        Ok(raw) => raw
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect(),
+        // 取不到历史只影响风格样例，不该阻断生成
+        Err(_) => Vec::new(),
+    }
 }
 
 // ── 分支 / 工作树 / stash ───────────────────────────────────────────────────
@@ -4925,5 +5023,197 @@ mod tests {
         assert_eq!(chain_old("c.txt").as_deref(), Some("b.txt"));
     }
 
+    /// numstat 的重命名路径有三种形态，后两种花括号**不在行首**。
+    /// 这三条输入都是真实 git 输出（`git mv` 后 `git diff --cached --numstat` 实测）。
+    #[test]
+    fn numstat_parses_all_three_rename_forms() {
+        let raw = concat!(
+            "0\t0\troot1.txt => root2.txt\n",          // 根目录改名
+            "0\t0\tsrc/{aaa.txt => bbb.txt}\n",        // 同目录改名
+            "0\t0\tsrc/{old => new}/f.txt\n",          // 目录改名
+            "0\t0\ty/{old => new}/f.txt\n",
+            "3\t1\tsrc/plain.txt\n",                   // 普通修改
+        );
+        let files = parse_numstat(raw);
+        let get = |p: &str| {
+            files
+                .iter()
+                .find(|f| f.path == p)
+                .unwrap_or_else(|| panic!("缺 {p}：{files:?}"))
+        };
+        assert_eq!(get("root2.txt").old_path.as_deref(), Some("root1.txt"));
+        assert_eq!(get("src/bbb.txt").old_path.as_deref(), Some("src/aaa.txt"));
+        assert_eq!(get("src/new/f.txt").old_path.as_deref(), Some("src/old/f.txt"));
+        assert_eq!(get("y/new/f.txt").old_path.as_deref(), Some("y/old/f.txt"));
+        assert_eq!(get("src/plain.txt").status, 'M');
+        assert_eq!(get("src/plain.txt").old_path, None);
+        // 旧实现的产物：路径里残留花括号，raw 段按目标路径建索引时对不上
+        assert!(files.iter().all(|f| !f.path.contains('{')), "{files:?}");
+    }
+
+    /// 端到端：真实仓库里的目录改名，`staged_diff` 必须给出干净的目标/原路径。
+    #[test]
+    fn staged_diff_handles_directory_rename() {
+        let t = repo();
+        let dir = t.path();
+        fs::create_dir_all(dir.join("src/old")).unwrap();
+        fs::write(dir.join("src/old/f.txt"), "content\n").unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "init"]);
+
+        fs::create_dir_all(dir.join("src/new")).unwrap();
+        git(dir, &["mv", "src/old/f.txt", "src/new/f.txt"]);
+
+        let opened = GitRepo::open(dir).unwrap();
+        let d = staged_diff(&opened).unwrap();
+        assert_eq!(d.files.len(), 1, "{:?}", d.files);
+        assert_eq!(d.files[0].path, "src/new/f.txt");
+        assert_eq!(d.files[0].old_path.as_deref(), Some("src/old/f.txt"));
+        assert_eq!(d.files[0].status, 'R');
+    }
+
+    // ── AI 素材：暂存区 diff 与最近 subject ──
+
+    /// 四种状态同屏：M（改）、A（新增）、D（删除）、R（重命名）
+    #[test]
+    fn staged_diff_covers_all_statuses() {
+        let t = repo();
+        let dir = t.path();
+        commit_file(dir, "keep.txt", "one\n", "init");
+        commit_file(dir, "gone.txt", "bye\n", "add gone");
+        commit_file(dir, "rename-me.txt", "same\nsame\nsame\n", "add rename source");
+
+        fs::write(dir.join("keep.txt"), "one\ntwo\n").unwrap();
+        fs::write(dir.join("brand-new.txt"), "hello\n").unwrap();
+        git(dir, &["add", "--", "keep.txt", "brand-new.txt"]);
+        git(dir, &["rm", "-q", "--", "gone.txt"]);
+        git(dir, &["mv", "rename-me.txt", "renamed.txt"]);
+
+        let repo = GitRepo::open(dir).unwrap();
+        let d = staged_diff(&repo).unwrap();
+        let by = |p: &str| {
+            d.files
+                .iter()
+                .find(|f| f.path == p)
+                .unwrap_or_else(|| panic!("缺 {p}：{:?}", d.files))
+        };
+        assert_eq!(by("keep.txt").status, 'M');
+        assert_eq!(by("brand-new.txt").status, 'A');
+        assert_eq!(by("gone.txt").status, 'D');
+        assert_eq!(by("renamed.txt").status, 'R');
+        assert_eq!(by("renamed.txt").old_path.as_deref(), Some("rename-me.txt"));
+        // patch 只含暂存区的内容
+        assert!(d.patch.contains("+two"), "{}", d.patch);
+        assert!(d.patch.contains("+hello"), "{}", d.patch);
+    }
+
+    #[test]
+    fn staged_diff_marks_binary_and_skips_body() {
+        let t = repo();
+        let dir = t.path();
+        commit_file(dir, "a.txt", "x\n", "init");
+        // 含 NUL 的文件会被 git 判为二进制
+        fs::write(dir.join("blob.bin"), [0u8, 1, 2, 3, 0u8]).unwrap();
+        git(dir, &["add", "--", "blob.bin"]);
+
+        let repo = GitRepo::open(dir).unwrap();
+        let d = staged_diff(&repo).unwrap();
+        let bin = d
+            .files
+            .iter()
+            .find(|f| f.path == "blob.bin")
+            .expect("缺二进制文件");
+        assert!(bin.binary, "应标记为二进制：{bin:?}");
+        assert_eq!((bin.add, bin.del), (0, 0));
+        assert!(!d.patch.contains("GIT binary patch"), "{}", d.patch);
+    }
+
+    #[test]
+    fn staged_diff_empty_index_is_empty_not_error() {
+        let t = repo();
+        let dir = t.path();
+        commit_file(dir, "a.txt", "x\n", "init");
+        let repo = GitRepo::open(dir).unwrap();
+        let d = staged_diff(&repo).unwrap();
+        assert!(d.files.is_empty(), "{:?}", d.files);
+        assert!(d.patch.is_empty(), "{}", d.patch);
+    }
+
+    /// 空仓库（unborn HEAD）：git 以空树为基准，仍应拿到新增文件的完整 patch
+    #[test]
+    fn staged_diff_works_on_unborn_head() {
+        let t = repo();
+        let dir = t.path();
+        fs::write(dir.join("first.txt"), "first line\n").unwrap();
+        git(dir, &["add", "--", "first.txt"]);
+
+        let repo = GitRepo::open(dir).unwrap();
+        let d = staged_diff(&repo).unwrap();
+        assert_eq!(d.files.len(), 1, "{:?}", d.files);
+        assert_eq!(d.files[0].status, 'A');
+        assert!(d.patch.contains("+first line"), "{}", d.patch);
+    }
+
+    #[test]
+    fn commit_diff_reads_single_commit_changes() {
+        let t = repo();
+        let dir = t.path();
+        commit_file(dir, "a.txt", "base\n", "init");
+        let head = commit_file(dir, "b.txt", "added\n", "add b");
+
+        let repo = GitRepo::open(dir).unwrap();
+        let d = commit_diff(&repo, &head).unwrap();
+        assert_eq!(d.files.len(), 1, "{:?}", d.files);
+        assert_eq!(d.files[0].path, "b.txt");
+        assert!(d.patch.contains("+added"), "{}", d.patch);
+    }
+
+    #[test]
+    fn commit_diff_rejects_non_hex_rev() {
+        let t = repo();
+        let dir = t.path();
+        commit_file(dir, "a.txt", "x\n", "init");
+        let repo = GitRepo::open(dir).unwrap();
+        assert!(matches!(
+            commit_diff(&repo, "HEAD; rm -rf /"),
+            Err(GitError::CommandFailed(_))
+        ));
+    }
+
+    #[test]
+    fn recent_subjects_newest_first_and_limited() {
+        let t = repo();
+        let dir = t.path();
+        commit_file(dir, "a.txt", "1\n", "第一条");
+        commit_file(dir, "a.txt", "2\n", "第二条");
+        commit_file(dir, "a.txt", "3\n", "第三条");
+
+        let repo = GitRepo::open(dir).unwrap();
+        assert_eq!(recent_subjects(&repo, 2), vec!["第三条", "第二条"]);
+        assert_eq!(recent_subjects(&repo, 10).len(), 3);
+        assert!(recent_subjects(&repo, 0).is_empty());
+    }
+
+    #[test]
+    fn recent_subjects_skips_merges_and_survives_unborn() {
+        let t = repo();
+        let dir = t.path();
+        commit_file(dir, "a.txt", "1\n", "base");
+        git(dir, &["checkout", "-q", "-b", "side"]);
+        commit_file(dir, "s.txt", "s\n", "side commit");
+        git(dir, &["checkout", "-q", "main"]);
+        commit_file(dir, "m.txt", "m\n", "main commit");
+        git(dir, &["merge", "-q", "--no-ff", "-m", "合并 side", "side"]);
+
+        let opened = GitRepo::open(dir).unwrap();
+        let subjects = recent_subjects(&opened, 10);
+        assert!(!subjects.iter().any(|s| s == "合并 side"), "{subjects:?}");
+        assert_eq!(subjects.first().map(String::as_str), Some("main commit"));
+
+        // 空仓库：没有 HEAD，返回空 vec 而不是错误
+        let empty = repo();
+        let er = GitRepo::open(empty.path()).unwrap();
+        assert!(recent_subjects(&er, 5).is_empty());
+    }
 }
 
