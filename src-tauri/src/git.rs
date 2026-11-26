@@ -1105,6 +1105,46 @@ pub fn create_tag(repo: &GitRepo, name: &str, target: &str, message: Option<&str
     Ok(())
 }
 
+/// 撤销 HEAD 提交（IDEA 式 Undo Commit）：分支指针退回父提交，改动原样留在暂存区。
+///
+/// 与「重置到此处」的区别只在语义与入口：这里永远作用于 HEAD 自己，不需要选目标与模式。
+/// 根提交没有父可退，删掉分支引用让仓库回到「还没有提交」（index 不动，文件仍是已暂存）。
+/// 分离 HEAD 下拒绝——那里没有分支可退，且 `update-ref -d HEAD` 会直接删掉 .git/HEAD；
+/// 有进行中的多提交操作时同样拒绝（HEAD 不是用户刚写的那次提交）。
+pub fn undo_commit(repo: &GitRepo) -> GitResult<String> {
+    if let Some(op) = read_operation(repo) {
+        let label = match op {
+            Operation::Merge => "合并",
+            Operation::CherryPick => "拣选",
+            Operation::Revert => "反转提交",
+            Operation::Rebase => "变基",
+        };
+        return Err(GitError::CommandFailed(format!(
+            "{label}进行中，无法撤销提交；请先完成或中止该操作"
+        )));
+    }
+    if !repo.head_exists() {
+        return Err(GitError::CommandFailed("还没有提交可以撤销".into()));
+    }
+    let branch = match repo.run(&["symbolic-ref", "--short", "HEAD"]) {
+        Ok(b) => b.trim().to_string(),
+        Err(_) => {
+            return Err(GitError::CommandFailed(
+                "分离 HEAD 下无法撤销提交：先从此处新建分支".into(),
+            ))
+        }
+    };
+    let short = repo.run(&["rev-parse", "--short", "HEAD"])?.trim().to_string();
+    // 父提交数：0 = 根提交（没有 HEAD^ 可退）
+    let parents = repo.run(&["rev-list", "--parents", "-n", "1", "HEAD"])?;
+    if parents.split_whitespace().count() <= 1 {
+        repo.run(&["update-ref", "-d", &format!("refs/heads/{branch}")])?;
+        return Ok(format!("已撤销根提交 {short}，仓库回到无提交状态（改动仍在暂存区）"));
+    }
+    repo.run(&["reset", "--soft", "HEAD^"])?;
+    Ok(format!("已撤销提交 {short}（改动已退回暂存区）"))
+}
+
 /// 将当前分支重置到目标提交。target 仅接受十六进制哈希（UI 只传提交 id）；
 /// 模式 = soft（保留改动在暂存区）/ mixed（保留在工作区）/ hard（丢弃，脏树拦截在前端）。
 pub fn reset_branch(repo: &GitRepo, target: &str, mode: &str) -> GitResult<()> {
@@ -2513,6 +2553,77 @@ mod tests {
         assert!(st3.staged.is_empty() && st3.unstaged.iter().all(|f| f.path == "c.txt"));
         assert!(!t.path().join("b.txt").exists());
         assert!(t.path().join("c.txt").exists());
+    }
+
+    #[test]
+    fn undo_commit_soft_resets_to_parent_and_keeps_staged() {
+        let t = repo();
+        commit_file(t.path(), "a.txt", "1", "base");
+        let tip = commit_file(t.path(), "b.txt", "2", "second");
+        let r = GitRepo::open(t.path()).unwrap();
+
+        let msg = undo_commit(&r).unwrap();
+        assert!(msg.contains(&tip[..7]), "结果文案带上被撤销的短号：{msg}");
+        // 分支指针退回父提交，HEAD 换了人
+        assert_eq!(
+            git(t.path(), &["log", "-1", "--pretty=%s"]).trim(),
+            "base"
+        );
+        assert_ne!(git(t.path(), &["rev-parse", "HEAD"]).trim(), tip);
+        // 改动原样留在暂存区（soft 语义），文件没被动过
+        let st = get_status(&r).unwrap();
+        assert!(st.staged.iter().any(|f| f.path == "b.txt" && f.status == 'A'));
+        assert!(st.unstaged.is_empty());
+        assert_eq!(fs::read_to_string(t.path().join("b.txt")).unwrap(), "2");
+
+        // 再撤一次撤的是根提交：分支引用被删掉，仓库回到「还没有提交」
+        let root_msg = undo_commit(&r).unwrap();
+        assert!(root_msg.contains("根提交"), "{root_msg}");
+        assert!(!r.head_exists());
+        assert_eq!(r.current_branch(), "main"); // 分支名仍在，只是没有提交
+        assert!(get_status(&r).unwrap().staged.iter().any(|f| f.path == "a.txt"));
+        assert!(matches!(
+            undo_commit(&r),
+            Err(GitError::CommandFailed(m)) if m.contains("还没有提交")
+        ));
+        // 无提交状态下重新提交仍可用（分支引用被删掉，不是仓库坏了）
+        commit(&r, "重新开始", false).unwrap();
+        assert_eq!(r.current_branch(), "main");
+    }
+
+    #[test]
+    fn undo_commit_rejects_detached_head_and_mid_operation() {
+        let t = repo();
+        commit_file(t.path(), "a.txt", "base\n", "base");
+        git(t.path(), &["checkout", "-q", "-b", "feat"]);
+        commit_file(t.path(), "a.txt", "feat\n", "feat side");
+        git(t.path(), &["checkout", "-q", "main"]);
+        commit_file(t.path(), "a.txt", "main\n", "main side");
+        let r = GitRepo::open(t.path()).unwrap();
+
+        // 分离 HEAD：没有分支可退，且绝不能去删 .git/HEAD
+        git(t.path(), &["switch", "-q", "--detach", "HEAD"]);
+        assert!(matches!(
+            undo_commit(&r),
+            Err(GitError::CommandFailed(m)) if m.contains("分离 HEAD")
+        ));
+        assert!(t.path().join(".git").join("HEAD").is_file());
+        git(t.path(), &["switch", "-q", "main"]);
+
+        // 拣选冲突中：HEAD 不是用户刚写的那次提交，拒绝
+        let feat_tip = git(t.path(), &["rev-parse", "feat"]).trim().to_string();
+        let out = Command::new("git")
+            .current_dir(t.path())
+            .args(["cherry-pick", &feat_tip])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "夹具必须真冲突");
+        assert!(matches!(
+            undo_commit(&r),
+            Err(GitError::CommandFailed(m)) if m.contains("拣选进行中")
+        ));
+        abort_operation(&r, Operation::CherryPick).unwrap();
+        undo_commit(&r).unwrap();
     }
 
     #[test]

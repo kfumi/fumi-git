@@ -30,6 +30,7 @@ vi.mock("../lib/ipc", () => {
     branchUnmergedCount: vi.fn(async () => 0),
     renameBranch: vi.fn(async () => {}),
     resetBranch: vi.fn(async () => {}),
+    undoCommit: vi.fn(async () => "已撤销提交 abc1234（改动已退回暂存区）"),
     pushUpstream: vi.fn(async () => ""),
     pushTo: vi.fn(async () => ""),
     pushAllRemotes: vi.fn(async () => ""),
@@ -1846,6 +1847,66 @@ describe("右键菜单对齐批次 03-09（打桩 IPC）", () => {
     useRepo.getState().amendMessageFlow("h1");
     await vi.waitFor(() => expect(useRepo.getState().dialog).not.toBeNull());
     expect(useRepo.getState().dialog!.input!.initial).toBe("HEAD 提交");
+  });
+
+  it("撤销提交：非 HEAD 拒绝；HEAD 确认后软重置，结果文案取自后端", async () => {
+    withRepo();
+    logOk();
+    status();
+    useRepo.setState({
+      commits: [
+        { ...c("h1", "HEAD 提交"), parents: ["p0parent"], refs: ["HEAD", "main"] },
+        { ...c("old1", "更早的提交"), refs: [] },
+      ],
+    });
+
+    useRepo.getState().undoCommitFlow("old1");
+    expect(ipc.undoCommit).not.toHaveBeenCalled();
+    expect(useRepo.getState().dialog).toBeNull();
+    expect(lastToast()).toMatchObject({ kind: "err" });
+    expect(lastToast().text).toContain("只能撤销 HEAD");
+
+    useRepo.setState({ toasts: [] });
+    useRepo.getState().undoCommitFlow("h1");
+    const d = useRepo.getState().dialog!;
+    expect(d.title).toContain("h1");
+    expect(d.message).toContain("p0paren"); // 说明退回到哪个提交
+    expect(d.message).toContain("暂存区");
+    d.actions[0].run("", false);
+    await vi.waitFor(() => expect(ipc.undoCommit).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(lastToast()).toMatchObject({ kind: "ok" }));
+    expect(lastToast().text).toBe("已撤销提交 abc1234（改动已退回暂存区）");
+  });
+
+  it("撤销提交：根提交给出「回到无提交状态」文案；操作进行中直接拒绝", async () => {
+    withRepo();
+    logOk();
+    status();
+    useRepo.setState({
+      commits: [{ ...c("root1", "第一个提交"), refs: ["HEAD", "main"] }],
+      dialog: null,
+      toasts: [],
+    });
+    useRepo.getState().undoCommitFlow("root1");
+    expect(useRepo.getState().dialog!.message).toContain("第一个提交");
+
+    // 拣选进行中：HEAD 不是用户刚写的那次提交，不给入口
+    useRepo.setState({
+      dialog: null,
+      toasts: [],
+      status: {
+        staged: [],
+        unstaged: [],
+        unmerged: [],
+        operation: "cherry-pick",
+        branch: "main",
+      },
+    });
+    useRepo.getState().undoCommitFlow("root1");
+    expect(useRepo.getState().dialog).toBeNull();
+    expect(ipc.undoCommit).not.toHaveBeenCalled();
+    expect(lastToast()).toMatchObject({ kind: "err" });
+    expect(lastToast().text).toContain("请先完成或中止");
   });
 });
 

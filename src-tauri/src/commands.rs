@@ -490,6 +490,12 @@ pub async fn reset_branch(
     offload_write(state, move |repo| git::reset_branch(repo, &target, &mode)).await
 }
 
+/// 撤销 HEAD 提交（软重置到父提交，改动退回暂存区）
+#[tauri::command]
+pub async fn undo_commit(state: State<'_, AppState>) -> Result<String, GitError> {
+    offload_write(state, git::undo_commit).await
+}
+
 #[tauri::command]
 pub async fn delete_branch(
     state: State<'_, AppState>,

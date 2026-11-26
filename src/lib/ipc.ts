@@ -85,6 +85,8 @@ export const ipc = {
     cmd<void>("create_branch", { name, checkout, startPoint: startPoint ?? null }),
   resetBranch: (target: string, mode: "soft" | "mixed" | "hard") =>
     cmd<void>("reset_branch", { target, mode }),
+  /** 撤销 HEAD 提交（软重置到父提交，改动退回暂存区）；返回结果文案 */
+  undoCommit: () => cmd<string>("undo_commit"),
   deleteBranch: (name: string, force: boolean) => cmd<void>("delete_branch", { name, force }),
   branchUnmergedCount: (name: string) => cmd<number>("branch_unmerged_count", { name }),
   renameBranch: (oldName: string, newName: string) =>

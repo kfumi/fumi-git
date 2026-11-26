@@ -58,6 +58,7 @@ pub fn run() {
             commands::branch_unmerged_count,
             commands::rename_branch,
             commands::reset_branch,
+            commands::undo_commit,
             commands::set_upstream,
             commands::unset_upstream,
             commands::create_tag,

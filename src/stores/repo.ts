@@ -296,6 +296,8 @@ interface RepoState {
   closeCompare: () => void;
   /** 09：修改 HEAD 提交信息（对话框预填 + 暂存区警告） */
   amendMessageFlow: (commitId: string) => void;
+  /** 撤销 HEAD 提交（确认后软重置到父提交，改动退回暂存区） */
+  undoCommitFlow: (commitId: string) => void;
   /**
    * 丢弃工作区改动（US22–25，支持批量多选）：未暂存组 M/D → 从 index 恢复，
    * 'A'（未跟踪）→ 删除文件；均带不可恢复确认。
@@ -1261,6 +1263,43 @@ export const useRepo = create<RepoState>((set, get) => ({
       });
     })();
   },
+
+  // ── 撤销提交（IDEA 式 Undo Commit：仅 HEAD） ──────────────────────────────
+
+  undoCommitFlow: (commitId) => {
+    const row = get().commits.find((c) => c.id === commitId);
+    if (!row || !row.refs.includes("HEAD")) {
+      get().pushToast("err", "只能撤销 HEAD 提交（更早的提交用「将当前分支重置到此处」）");
+      return;
+    }
+    const op = get().status?.operation;
+    if (op) {
+      get().pushToast("err", `${OPERATION_LABEL[op].progress}，请先完成或中止该操作`);
+      return;
+    }
+    const short = commitId.slice(0, 7);
+    const branch = get().summary?.branch ?? get().meta?.branch ?? "";
+    const isRoot = row.parents.length === 0;
+    get().openDialog({
+      title: `撤销提交 ${short}`,
+      message: isRoot
+        ? `这是仓库的第一个提交：撤销后 ${branch} 回到「还没有提交」的状态，本次提交的文件改动仍留在暂存区，可重新提交。`
+        : `分支 ${branch} 退回上一个提交 ${row.parents[0].slice(0, 7)}，本次提交的改动原样留在暂存区，可改完重新提交。已推送的提交撤销后需要强推，会影响协作者。`,
+      actions: [
+        {
+          label: "撤销提交",
+          kind: "primary",
+          run: () => {
+            void runWrite(set, get, "撤销提交…", "已撤销提交", async () => {
+              const msg = await ipc.undoCommit();
+              return typeof msg === "string" ? msg : undefined;
+            });
+          },
+        },
+      ],
+    });
+  },
+
   pushToast: (kind, text) => {
     const id = ++toastSeq;
     set({ toasts: [...get().toasts, { id, kind, text }] });
