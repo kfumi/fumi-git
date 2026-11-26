@@ -1,4 +1,5 @@
-// 三份右键菜单的动作集（ui-spec §4「菜单条目组织」+ 2026-10-11「右键菜单对齐批次」增补）。
+// 三份右键菜单的动作集（ui-spec §4「菜单条目组织」+ 2026-10-11「右键菜单对齐批次」增补
+// + 2026-11-07「对齐 IDEA 分支菜单」增补）。
 //
 // 纯函数模块：只把「目标对象 + 可用动作」翻译成 MenuItem[]，不依赖 React、不读写 store，
 // 也不碰 DOM —— 组件负责铺 MenuActions、记 {x, y, target} 并渲染 <ContextMenu>。
@@ -8,6 +9,7 @@
 //   03 远程分支检出/推送/抓取/删除远程分支 · 04 上游管理与推送抓取 · 05 新建标签
 //   06 检出该修订（分离 HEAD）· 07 变基 · 08 与 HEAD 比较 · 09 修改提交信息
 import type { MenuItem, MenuSeparator } from "../components/ContextMenu";
+import { splitRemoteRef } from "./refs";
 
 /** 组件把 store 动作铺成这个包；指向具体对象的动作由调用方补上参数 */
 export interface MenuActions {
@@ -61,6 +63,8 @@ export interface MenuActions {
   compareWithHead?: (commitId: string) => void;
   /** 09：修改该提交的信息（仅 HEAD） */
   amendMessage?: (commitId: string) => void;
+  /** 撤销该提交（仅 HEAD）：软重置到父提交，改动退回暂存区 */
+  undoCommit?: (commitId: string) => void;
 }
 
 /** 侧栏本地分支菜单需要的动作（后续工单接入的仍是可选，缺席即该项不出现） */
@@ -93,7 +97,7 @@ export type RemoteMenuActions = Pick<
   | "deleteRemoteBranch"
 >;
 
-/** 历史列表提交菜单需要的动作 */
+/** 历史列表提交菜单需要的动作（分支子菜单把本地 / 远程两套分支动作都摊开） */
 export type CommitMenuActions = Pick<
   MenuActions,
   | "checkout"
@@ -105,10 +109,22 @@ export type CommitMenuActions = Pick<
   | "cherryPick"
   | "revert"
   | "resetTo"
+  | "renameBranch"
+  | "deleteBranch"
+  | "checkoutRemote"
+  | "pushToRemote"
+  | "fetch"
+  | "deleteRemoteBranch"
+  | "setUpstream"
+  | "unsetUpstream"
+  | "pushBranch"
+  | "fetchForBranch"
   | "compareWithHead"
   | "checkoutCommit"
   | "createTag"
   | "amendMessage"
+  | "undoCommit"
+  | "rebaseOnto"
 >;
 
 /** 侧栏本地分支行 */
@@ -144,6 +160,12 @@ export interface CommitTarget {
   short: string;
   /** 该提交上挂的本地分支名（按 refs 顺序） */
   branches: string[];
+  /** 该提交上挂的远程 ref 全名（如 origin/feat/x），按 refs 顺序 */
+  remoteBranches?: string[];
+  /** 本地分支 → 上游短名；缺省视为未知（按无上游处理） */
+  branchUpstreams?: Record<string, string | null>;
+  /** 远程名列表（拆 remote ref 用；缺省按 ref 首段切） */
+  remotes?: string[];
   /** 是否当前 HEAD 提交（无 HEAD 时 false） */
   isHead: boolean;
   /** 当前分支名；分离 HEAD 为 null */
@@ -173,8 +195,13 @@ function grouped(groups: MenuItem[][]): MenuItem[] {
     .flatMap((g, i) => (i === 0 ? g : [SEPARATOR, ...g]));
 }
 
-/** 侧栏「本地分支」右键菜单 */
-export function branchMenu(t: BranchTarget, a: BranchMenuActions): MenuItem[] {
+/**
+ * 单个本地分支的操作集（2026-11-07 按 IDEA 的 Git Branches 面板重排）：
+ * 检出 → 从此处新建分支 → 变基 / 合并 → ── → 抓取 / 推送 / 上游 → ── →
+ * 重命名 / 复制分支名 → ── → 删除（危险项独占末组，ui-spec §4「破坏性项沉底」）。
+ * 侧栏本地分支右键菜单与提交行上的「分支 'x'」子菜单共用这一份，文案与禁用规则单点定义。
+ */
+export function localBranchOps(t: BranchTarget, a: BranchMenuActions): MenuItem[] {
   // 分离 HEAD：写操作禁用并统一提示（检出、新建分支、复制类不受影响）
   const off = t.detached ? DETACHED_HINT : undefined;
   const move: MenuItem[] = [
@@ -188,12 +215,6 @@ export function branchMenu(t: BranchTarget, a: BranchMenuActions): MenuItem[] {
       label: "从此处新建分支…",
       onSelect: () => a.createBranchFrom(t.name, `分支 ${t.name}`),
     },
-    {
-      label: "合并到当前分支…",
-      hint: t.detached ? off : t.current ? "当前分支" : undefined,
-      disabled: t.current || t.detached,
-      onSelect: () => a.mergeBranch(t.name),
-    },
   ];
   if (a.rebaseOnto) {
     move.push({
@@ -203,41 +224,22 @@ export function branchMenu(t: BranchTarget, a: BranchMenuActions): MenuItem[] {
       onSelect: () => a.rebaseOnto!(t.name),
     });
   }
-
-  const manage: MenuItem[] = [
-    {
-      label: "重命名…",
-      hint: off,
-      disabled: t.detached,
-      onSelect: () => a.renameBranch(t.name),
-    },
-  ];
-  const hasUpstream = Boolean(t.upstream);
-  if (a.setUpstream) {
-    manage.push({
-      label: "设置上游分支…",
-      hint: t.detached ? off : hasUpstream ? "已有 upstream" : undefined,
-      disabled: hasUpstream || t.detached,
-      onSelect: () => a.setUpstream!(t.name),
-    });
-  }
-  if (a.unsetUpstream) {
-    manage.push({
-      label: "取消上游关联",
-      hint: off,
-      disabled: !hasUpstream || t.detached,
-      onSelect: () => a.unsetUpstream!(t.name),
-    });
-  }
-  manage.push({
-    label: "删除…",
+  move.push({
+    label: "合并到当前分支…",
     hint: t.detached ? off : t.current ? "当前分支" : undefined,
     disabled: t.current || t.detached,
-    danger: true,
-    onSelect: () => a.deleteBranch(t.name),
+    onSelect: () => a.mergeBranch(t.name),
   });
 
-  const sync: MenuItem[] = [{ label: "复制分支名", onSelect: () => a.copy(t.name, "分支名") }];
+  const sync: MenuItem[] = [];
+  if (a.fetchForBranch) {
+    sync.push({
+      label: "抓取",
+      hint: off ?? "fetch",
+      disabled: t.detached,
+      onSelect: () => a.fetchForBranch!(t.name),
+    });
+  }
   if (a.pushBranch) {
     sync.push({
       label: "推送",
@@ -246,20 +248,54 @@ export function branchMenu(t: BranchTarget, a: BranchMenuActions): MenuItem[] {
       onSelect: () => a.pushBranch!(t.name),
     });
   }
-  if (a.fetchForBranch) {
+  const hasUpstream = Boolean(t.upstream);
+  if (a.setUpstream) {
     sync.push({
-      label: "抓取",
+      label: "设置上游分支…",
+      hint: t.detached ? off : hasUpstream ? "已有 upstream" : undefined,
+      disabled: hasUpstream || t.detached,
+      onSelect: () => a.setUpstream!(t.name),
+    });
+  }
+  if (a.unsetUpstream) {
+    sync.push({
+      label: "取消上游关联",
       hint: off,
-      disabled: t.detached,
-      onSelect: () => a.fetchForBranch!(t.name),
+      disabled: !hasUpstream || t.detached,
+      onSelect: () => a.unsetUpstream!(t.name),
     });
   }
 
-  return grouped([move, manage, sync]);
+  // 改名与复制同属「不影响引用指向」的收尾组；删除是唯一破坏性项，独占末组
+  const manage: MenuItem[] = [
+    {
+      label: "重命名…",
+      hint: off,
+      disabled: t.detached,
+      onSelect: () => a.renameBranch(t.name),
+    },
+    { label: "复制分支名", onSelect: () => a.copy(t.name, "分支名") },
+  ];
+
+  const destroy: MenuItem[] = [
+    {
+      label: "删除…",
+      hint: t.detached ? off : t.current ? "当前分支" : undefined,
+      disabled: t.current || t.detached,
+      danger: true,
+      onSelect: () => a.deleteBranch(t.name),
+    },
+  ];
+
+  return grouped([move, sync, manage, destroy]);
 }
 
-/** 侧栏「远程分支」右键菜单 */
-export function remoteMenu(t: RemoteTarget, a: RemoteMenuActions): MenuItem[] {
+/**
+ * 单个远程分支的操作集，顺序与本地分支同构（IDEA 的远程分支菜单同款排列）：
+ * 检出 → 从此处新建分支 → 变基 / 合并 → ── → 抓取 / 推送 → ── → 复制分支名 →
+ * ── → 删除远程分支（危险项独占末组）。
+ */
+export function remoteBranchOps(t: RemoteTarget, a: RemoteMenuActions): MenuItem[] {
   const off = t.detached ? DETACHED_HINT : undefined;
   const move: MenuItem[] = [
     {
@@ -272,12 +308,6 @@ export function remoteMenu(t: RemoteTarget, a: RemoteMenuActions): MenuItem[] {
       label: "从此处新建分支…",
       onSelect: () => a.createBranchFrom(t.full, `远程分支 ${t.full}`),
     },
-    {
-      label: "合并到当前分支…",
-      hint: off,
-      disabled: t.detached,
-      onSelect: () => a.mergeBranch(t.full),
-    },
   ];
   if (a.rebaseOnto) {
     move.push({
@@ -285,6 +315,30 @@ export function remoteMenu(t: RemoteTarget, a: RemoteMenuActions): MenuItem[] {
       hint: off ?? "rebase",
       disabled: t.detached,
       onSelect: () => a.rebaseOnto!(t.full),
+    });
+  }
+  move.push({
+    label: "合并到当前分支…",
+    hint: off,
+    disabled: t.detached,
+    onSelect: () => a.mergeBranch(t.full),
+  });
+
+  const sync: MenuItem[] = [];
+  if (a.fetch) {
+    sync.push({
+      label: "抓取",
+      hint: off ?? "fetch",
+      disabled: t.detached,
+      onSelect: () => a.fetch!(t.remote),
+    });
+  }
+  if (a.pushToRemote) {
+    sync.push({
+      label: "推送",
+      hint: t.detached ? off : t.hasLocal ? undefined : "无同名本地分支",
+      disabled: !t.hasLocal || t.detached,
+      onSelect: () => a.pushToRemote!(t.remote, t.branch),
     });
   }
 
@@ -297,47 +351,46 @@ export function remoteMenu(t: RemoteTarget, a: RemoteMenuActions): MenuItem[] {
     });
   }
 
-  const sync: MenuItem[] = [{ label: "复制分支名", onSelect: () => a.copy(t.full, "分支名") }];
-  if (a.pushToRemote) {
-    sync.push({
-      label: "推送",
-      hint: t.detached ? off : t.hasLocal ? undefined : "无同名本地分支",
-      disabled: !t.hasLocal || t.detached,
-      onSelect: () => a.pushToRemote!(t.remote, t.branch),
-    });
-  }
-  if (a.fetch) {
-    sync.push({
-      label: "抓取",
-      hint: off,
-      disabled: t.detached,
-      onSelect: () => a.fetch!(t.remote),
-    });
-  }
+  // 复制分支名属收尾组；删除远程分支是唯一破坏性项，独占末组
+  const copy: MenuItem[] = [{ label: "复制分支名", onSelect: () => a.copy(t.full, "分支名") }];
 
-  return grouped([move, manage, sync]);
+  return grouped([move, sync, copy, manage]);
+}
+
+/** 侧栏「本地分支」右键菜单 */
+export function branchMenu(t: BranchTarget, a: BranchMenuActions): MenuItem[] {
+  return localBranchOps(t, a);
+}
+
+/** 侧栏「远程分支」右键菜单 */
+export function remoteMenu(t: RemoteTarget, a: RemoteMenuActions): MenuItem[] {
+  return remoteBranchOps(t, a);
 }
 
 /** 历史列表「提交」右键菜单 */
 export function commitMenu(t: CommitTarget, a: CommitMenuActions): MenuItem[] {
-  // 第一组：按提交上挂的本地分支动态长出（FumiGit 特有，保留）
+  // 第一组：提交上挂的每个分支各开一个二级菜单（对齐 IDEA 的「分支 'x'」条目）——
+  // 按位置思考时不必回侧栏找分支，展开就是该分支的全套基础操作。
   const refs: MenuItem[] = [];
   for (const b of t.branches) {
-    const isCurrent = b === t.currentBranch;
-    refs.push({
-      label: `检出到 ${b}`,
-      hint: isCurrent ? "当前分支" : "checkout",
-      disabled: isCurrent,
-      onSelect: () => a.checkout(b),
-    });
-    if (!isCurrent) {
-      refs.push({
-        label: `合并 ${b} 到当前分支…`,
-        hint: t.detached ? DETACHED_HINT : undefined,
-        disabled: t.detached,
-        onSelect: () => a.mergeBranch(b),
-      });
-    }
+    const sub = localBranchOps(
+      {
+        name: b,
+        current: b === t.currentBranch,
+        upstream: t.branchUpstreams?.[b] ?? null,
+        detached: t.detached,
+      },
+      a,
+    );
+    refs.push({ label: `分支 '${b}'`, hint: b === t.currentBranch ? "当前分支" : undefined, submenu: sub });
+  }
+  for (const full of t.remoteBranches ?? []) {
+    const [remote, branch] = splitRemoteRef(full, t.remotes ?? []);
+    const sub = remoteBranchOps(
+      { remote, branch, full, hasLocal: t.branches.includes(branch), detached: t.detached },
+      a,
+    );
+    refs.push({ label: `分支 '${full}'`, submenu: sub });
   }
 
   const inspect: MenuItem[] = [
@@ -386,6 +439,14 @@ export function commitMenu(t: CommitTarget, a: CommitMenuActions): MenuItem[] {
       hint: t.detached ? DETACHED_HINT : t.isHead ? undefined : "仅 HEAD",
       disabled: !t.isHead || t.detached,
       onSelect: () => a.amendMessage!(t.id),
+    });
+  }
+  if (a.undoCommit) {
+    rewrite.push({
+      label: "撤销提交…",
+      hint: t.detached ? DETACHED_HINT : t.isHead ? "soft reset" : "仅 HEAD",
+      disabled: !t.isHead || t.detached,
+      onSelect: () => a.undoCommit!(t.id),
     });
   }
 

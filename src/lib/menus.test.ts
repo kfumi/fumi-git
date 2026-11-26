@@ -39,6 +39,7 @@ function fullActions() {
     rebaseOnto: vi.fn(),
     compareWithHead: vi.fn(),
     amendMessage: vi.fn(),
+    undoCommit: vi.fn(),
   } satisfies MenuActions;
 }
 
@@ -105,27 +106,28 @@ describe("branchMenu（本地分支）", () => {
       "合并到当前分支…",
       "──",
       "重命名…",
-      "删除…",
-      "──",
       "复制分支名",
+      "──",
+      "删除…",
     ]);
   });
 
-  it("后续工单接入后：变基 / 上游 / 推送 / 抓取各就各位", () => {
+  it("后续工单接入后（按 IDEA 排列）：变基在合并之前，同步组在前，删除独占末组", () => {
     expect(trace(branchMenu(branch(), fullActions()))).toEqual([
       "检出",
       "从此处新建分支…",
-      "合并到当前分支…",
       "将当前分支变基到此分支…",
+      "合并到当前分支…",
       "──",
-      "重命名…",
+      "抓取",
+      "推送",
       "设置上游分支…",
       "取消上游关联",
-      "删除…",
       "──",
+      "重命名…",
       "复制分支名",
-      "推送",
-      "抓取",
+      "──",
+      "删除…",
     ]);
   });
 
@@ -135,10 +137,8 @@ describe("branchMenu（本地分支）", () => {
     expect(itemOf(items, "合并到当前分支…")).toMatchObject({ disabled: true, hint: "当前分支" });
     const del = itemOf(items, "删除…");
     expect(del).toMatchObject({ disabled: true, danger: true, hint: "当前分支" });
-    const afterDelete = trace(items)
-      .slice(trace(items).indexOf("删除…") + 1)
-      .filter((l) => l !== "──");
-    expect(afterDelete).toEqual(["复制分支名"]);
+    // 删除之后不再有任何条目：危险项永远排在最后
+    expect(trace(items).slice(trace(items).indexOf("删除…") + 1)).toEqual([]);
   });
 
   it("「从此处新建分支…」以该分支为起点（不是 HEAD），并带出对话框文案", () => {
@@ -176,18 +176,19 @@ describe("remoteMenu（远程分支）", () => {
     ]);
   });
 
-  it("03 接入后：删除远程分支单独成组（危险项），推送/抓取在末组", () => {
+  it("03 接入后（与本地分支同构）：变基在合并前，同步组在前，删除远程分支独占末组", () => {
     expect(trace(remoteMenu(remote(), fullActions()))).toEqual([
       "检出",
       "从此处新建分支…",
-      "合并到当前分支…",
       "将当前分支变基到此分支…",
+      "合并到当前分支…",
       "──",
-      "删除远程分支…",
+      "抓取",
+      "推送",
       "──",
       "复制分支名",
-      "推送",
-      "抓取",
+      "──",
+      "删除远程分支…",
     ]);
     expect(itemOf(remoteMenu(remote(), fullActions()), "删除远程分支…").danger).toBe(true);
   });
@@ -231,23 +232,91 @@ describe("commitMenu（提交）", () => {
     ]);
   });
 
-  it("挂本地分支的提交：动态组排在最前，当前分支项禁用；不挂分支则无该组", () => {
+  it("挂本地分支的提交：每个分支一行二级菜单（IDEA 式），不挂分支则无该组", () => {
     const list = commitMenu(
       commit({ branches: ["feat/a", "main"], currentBranch: "main" }),
       baseActions(),
     );
-    expect(trace(list).slice(0, 5)).toEqual([
-      "检出到 feat/a",
-      "合并 feat/a 到当前分支…",
-      "检出到 main",
+    expect(trace(list).slice(0, 4)).toEqual([
+      "分支 'feat/a'",
+      "分支 'main'",
       "──",
       "显示差异",
     ]);
-    expect(itemOf(list, "检出到 main")).toMatchObject({ disabled: true, hint: "当前分支" });
-    // 当前分支不出现「合并自己到自己」
-    expect(trace(list)).not.toContain("合并 main 到当前分支…");
+    // 子菜单就是该分支的整套基础操作，当前分支检出禁用
+    const featSub = itemOf(list, "分支 'feat/a'").submenu!;
+    expect(trace(featSub)).toEqual([
+      "检出",
+      "从此处新建分支…",
+      "合并到当前分支…",
+      "──",
+      "重命名…",
+      "复制分支名",
+      "──",
+      "删除…",
+    ]);
+    const mainSub = itemOf(list, "分支 'main'").submenu!;
+    expect(itemOf(mainSub, "检出")).toMatchObject({ disabled: true, hint: "当前分支" });
+    expect(itemOf(mainSub, "删除…").disabled).toBe(true);
 
     expect(trace(commitMenu(commit({ branches: [] }), baseActions()))[0]).toBe("显示差异");
+  });
+
+  it("挂远程分支的提交：二级菜单与侧栏远程分支同构（检出 / 变基 / 合并 / 删除远程分支）", () => {
+    const list = commitMenu(
+      commit({
+        branches: ["feat/a"],
+        remoteBranches: ["origin/feat/a", "gitee/main"],
+        remotes: ["origin", "gitee"],
+      }),
+      fullActions(),
+    );
+    expect(trace(list).slice(0, 4)).toEqual([
+      "分支 'feat/a'",
+      "分支 'origin/feat/a'",
+      "分支 'gitee/main'",
+      "──",
+    ]);
+    const originSub = itemOf(list, "分支 'origin/feat/a'").submenu!;
+    expect(trace(originSub)).toEqual([
+      "检出",
+      "从此处新建分支…",
+      "将当前分支变基到此分支…",
+      "合并到当前分支…",
+      "──",
+      "抓取",
+      "推送",
+      "──",
+      "复制分支名",
+      "──",
+      "删除远程分支…",
+    ]);
+    // 本地已有同名分支 → 远程「检出」禁用；「推送」可用
+    expect(itemOf(originSub, "检出")).toMatchObject({ disabled: true, hint: "本地已有同名分支" });
+    expect(itemOf(originSub, "推送").disabled).toBe(false);
+    expect(itemOf(itemOf(list, "分支 'gitee/main'").submenu!, "推送")).toMatchObject({
+      disabled: true,
+      hint: "无同名本地分支",
+    });
+    // 远程 ref 按真实远程名切分（多远程仓库不写死 origin）
+    expect(itemOf(originSub, "抓取").onSelect).toBeTypeOf("function");
+  });
+
+  it("分支子菜单：动作透传该分支（变基 / 合并 / 推送 / 抓取不落到当前分支）", () => {
+    const a = fullActions();
+    const list = commitMenu(
+      commit({ branches: ["feat/a"], branchUpstreams: { "feat/a": "origin/feat/a" } }),
+      a,
+    );
+    const sub = itemOf(list, "分支 'feat/a'").submenu!;
+    itemOf(sub, "将当前分支变基到此分支…").onSelect?.();
+    itemOf(sub, "合并到当前分支…").onSelect?.();
+    itemOf(sub, "推送").onSelect?.();
+    itemOf(sub, "抓取").onSelect?.();
+    expect(a.rebaseOnto).toHaveBeenCalledWith("feat/a");
+    expect(a.mergeBranch).toHaveBeenCalledWith("feat/a");
+    expect(a.pushBranch).toHaveBeenCalledWith("feat/a");
+    expect(a.fetchForBranch).toHaveBeenCalledWith("feat/a");
   });
 
   it("08 / 06 / 05 / 09 接入后：比较、检出该修订、新建标签、修改提交信息按序出现", () => {
@@ -265,7 +334,22 @@ describe("commitMenu（提交）", () => {
       "反转提交…",
       "将当前分支重置到此处…",
       "修改提交信息…",
+      "撤销提交…",
     ]);
+  });
+
+  it("撤销提交：仅 HEAD 可用，非 HEAD 禁用并 hint「仅 HEAD」", () => {
+    const head = commitMenu(commit({ isHead: true }), fullActions());
+    expect(itemOf(head, "撤销提交…")).toMatchObject({ disabled: false, hint: "soft reset" });
+
+    const old = commitMenu(commit({ isHead: false }), fullActions());
+    expect(itemOf(old, "撤销提交…")).toMatchObject({ disabled: true, hint: "仅 HEAD" });
+  });
+
+  it("撤销提交：选中后把该提交 id 交给动作", () => {
+    const a = fullActions();
+    itemOf(commitMenu(commit({ id: "abc123def456" }), a), "撤销提交…").onSelect?.();
+    expect(a.undoCommit).toHaveBeenCalledWith("abc123def456");
   });
 
   it("HEAD 提交：与 HEAD 比较和检出该修订禁用；修改提交信息仅 HEAD 可用", () => {
@@ -335,19 +419,25 @@ describe("分离 HEAD 矩阵（ui-spec §4）", () => {
     expect(itemOf(items, "删除远程分支…").disabled).toBeFalsy();
   });
 
-  it("提交菜单：动态「合并 …」与「修改提交信息…」在分离 HEAD 下禁用并给提示", () => {
+  it("提交菜单：分支子菜单的写操作与「修改提交信息…」在分离 HEAD 下禁用并给提示", () => {
     const items = commitMenu(
       commit({ detached: true, branches: ["feat/a"], isHead: true }),
       fullActions(),
     );
-    expect(itemOf(items, "合并 feat/a 到当前分支…")).toMatchObject({
+    const sub = itemOf(items, "分支 'feat/a'").submenu!;
+    expect(itemOf(sub, "合并到当前分支…")).toMatchObject({
+      disabled: true,
+      hint: DETACHED_HINT,
+    });
+    expect(itemOf(sub, "将当前分支变基到此分支…")).toMatchObject({
       disabled: true,
       hint: DETACHED_HINT,
     });
     expect(itemOf(items, "修改提交信息…")).toMatchObject({ disabled: true, hint: DETACHED_HINT });
+    expect(itemOf(items, "撤销提交…")).toMatchObject({ disabled: true, hint: DETACHED_HINT });
     // 检出 / 新建分支 / 复制类在分离态仍可用（ui-spec §4 矩阵的「可用」列）
-    expect(itemOf(items, "检出到 feat/a").disabled).toBeFalsy();
-    expect(itemOf(items, "从此处新建分支…").disabled).toBeFalsy();
+    expect(itemOf(sub, "检出").disabled).toBeFalsy();
+    expect(itemOf(sub, "从此处新建分支…").disabled).toBeFalsy();
     expect(itemOf(items, "复制修订号").disabled).toBeFalsy();
   });
 });

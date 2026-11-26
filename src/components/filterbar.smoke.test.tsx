@@ -52,4 +52,19 @@ describe("菜单基元结构（SSR）", () => {
     expect(html).not.toContain("✓");
     expect(html).not.toContain("w-3.5");
   });
+
+  it("带 submenu 的行渲染成可展开项（aria-haspopup + 右向 chevron），默认不展开", () => {
+    const html = renderToStaticMarkup(
+      <ContextMenu
+        x={0}
+        y={0}
+        items={[{ label: "分支 'feat/a'", submenu: [{ label: "检出" }] }, { label: "显示差异" }]}
+        onClose={() => {}}
+      />,
+    );
+    expect(html).toContain('aria-haspopup="menu"');
+    expect(html).toContain("分支 &#x27;feat/a&#x27;");
+    // 二级面板只在悬停后挂载：SSR 里子项不出现
+    expect(html).not.toContain(">检出<");
+  });
 });

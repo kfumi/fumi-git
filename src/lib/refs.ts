@@ -18,8 +18,22 @@ export function classifyRef(ref: string, remotes: Iterable<string> = FALLBACK_RE
   return "branch";
 }
 
-export interface BranchGrouping {
-  /** 无 "/" 的根分支：[分支名, tip 提交] */
+/**
+ * 该 ref 是否是可操作的分支（本地 / 远程）。
+ * `origin/HEAD` 这类符号引用会出现在提交装饰里，但它是「远端默认分支」的别名，
+ * 既不能检出也不能删除——后端 `list_refs` 已经把它过滤掉，图谱装饰这条路径要同样处理。
+ */
+export function isRealBranchRef(ref: string, remotes: Iterable<string> = FALLBACK_REMOTES): boolean {
+  const kind = classifyRef(ref, remotes);
+  if (kind === "head" || kind === "tag") return false;
+  if (kind === "remote") {
+    const rest = splitRemoteRef(ref, remotes)[1];
+    return rest !== "" && rest !== "HEAD" && !rest.startsWith("HEAD/");
+  }
+  return true;
+}
+
+export interface BranchGrouping {  /** 无 "/" 的根分支：[分支名, tip 提交] */
   roots: [string, string][];
   /** 按首个 "/" 前缀分组：[前缀, [组内剩余名, tip][]]，前后缀均按名称排序 */
   groups: [string, [string, string][]][];

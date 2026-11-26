@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyRef, groupBranches, groupRemotes, splitRemoteRef } from "./refs";
+import { classifyRef, groupBranches, groupRemotes, isRealBranchRef, splitRemoteRef } from "./refs";
 
 describe("classifyRef", () => {
   it("HEAD / 标签 / 本地分支各归各类", () => {
@@ -24,8 +24,26 @@ describe("classifyRef", () => {
   });
 });
 
-describe("groupBranches", () => {
-  it("无 / 的根分支留在 roots；同前缀分组并排序", () => {
+describe("isRealBranchRef（提交装饰里的可操作分支）", () => {
+  it("本地分支与远程分支为真；HEAD / 标签不是", () => {
+    const remotes = ["origin", "gitee"];
+    expect(isRealBranchRef("feat/a", remotes)).toBe(true);
+    expect(isRealBranchRef("origin/feat/a", remotes)).toBe(true);
+    expect(isRealBranchRef("gitee/main", remotes)).toBe(true);
+    expect(isRealBranchRef("HEAD", remotes)).toBe(false);
+    expect(isRealBranchRef("tag:v1.0", remotes)).toBe(false);
+  });
+
+  it("origin/HEAD 是符号引用（远端默认分支的别名），不能当分支操作", () => {
+    expect(isRealBranchRef("origin/HEAD", ["origin"])).toBe(false);
+    expect(isRealBranchRef("gitee/HEAD", ["origin", "gitee"])).toBe(false);
+    // 只是恰好以 HEAD 开头的真实分支不受影响
+    expect(isRealBranchRef("origin/HEADLESS", ["origin"])).toBe(true);
+    expect(isRealBranchRef("origin/HEAD/feat", ["origin"])).toBe(false);
+  });
+});
+
+describe("groupBranches", () => {  it("无 / 的根分支留在 roots；同前缀分组并排序", () => {
     const g = groupBranches([
       ["fix/b", "3"],
       ["master", "1"],

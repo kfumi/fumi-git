@@ -25,7 +25,7 @@ import { filterCommits, useRepo } from "../stores/repo";
 import { useTheme } from "../theme";
 import { logFilterActive } from "../lib/filterMenu";
 import { absTime, avatarColor, relTime } from "../lib/format";
-import { classifyRef } from "../lib/refs";
+import { classifyRef, isRealBranchRef } from "../lib/refs";
 import type { CommitEntry } from "../lib/types";
 import { RefChips } from "./RefChips";
 import { ContextMenu } from "./ContextMenu";
@@ -174,6 +174,26 @@ export function GraphList() {
   const checkoutCommitFlow = useRepo((s) => s.checkoutCommitFlow);
   const compareWithHead = useRepo((s) => s.compareWithHead);
   const amendMessageFlow = useRepo((s) => s.amendMessageFlow);
+  const undoCommitFlow = useRepo((s) => s.undoCommitFlow);
+  const refs = useRepo((s) => s.refs);
+  const renameBranchFlow = useRepo((s) => s.renameBranchFlow);
+  const deleteBranchFlow = useRepo((s) => s.deleteBranchFlow);
+  const setUpstreamFlow = useRepo((s) => s.setUpstreamFlow);
+  const unsetUpstream = useRepo((s) => s.unsetUpstream);
+  const pushBranchFlow = useRepo((s) => s.pushBranchFlow);
+  const fetchForBranch = useRepo((s) => s.fetchForBranch);
+  const rebaseOntoFlow = useRepo((s) => s.rebaseOntoFlow);
+  const checkoutRemote = useRepo((s) => s.checkoutRemote);
+  const pushToRemote = useRepo((s) => s.pushToRemote);
+  const fetchRemoteFlow = useRepo((s) => s.fetchRemoteFlow);
+  const deleteRemoteBranchFlow = useRepo((s) => s.deleteRemoteBranchFlow);
+
+  // 分支子菜单要的两份查表：本地分支 → 上游、远程 ref 拆远端名
+  const branchUpstreams = useMemo(() => {
+    const m: Record<string, string | null> = {};
+    for (const r of refs) if (r.kind === "branch") m[r.name] = r.upstream ?? null;
+    return m;
+  }, [refs]);
 
   // 提交右键菜单：{ 位置, 目标 }；菜单项由 lib/menus.ts 单点构造（ui-spec §4）
   const [commitMenu, setCommitMenu] = useState<{
@@ -197,6 +217,18 @@ export function GraphList() {
     checkoutCommit: (id) => void checkoutCommitFlow(id),
     compareWithHead: (id) => void compareWithHead(id),
     amendMessage: (id) => amendMessageFlow(id),
+    undoCommit: (id) => undoCommitFlow(id),
+    renameBranch: (b) => renameBranchFlow(b),
+    deleteBranch: (b) => void deleteBranchFlow(b),
+    setUpstream: (b) => setUpstreamFlow(b),
+    unsetUpstream: (b) => void unsetUpstream(b),
+    pushBranch: (b) => void pushBranchFlow(b),
+    fetchForBranch: (b) => void fetchForBranch(b),
+    rebaseOnto: (ref) => void rebaseOntoFlow(ref),
+    checkoutRemote: (full, branch) => void checkoutRemote(full, branch),
+    pushToRemote: (remote, branch) => void pushToRemote(remote, branch),
+    fetch: (remote) => void fetchRemoteFlow(remote),
+    deleteRemoteBranch: (remote, branch) => void deleteRemoteBranchFlow(remote, branch),
   };
 
   const openCommitMenu = (e: React.MouseEvent, commit: CommitEntry) => {
@@ -207,7 +239,14 @@ export function GraphList() {
       target: {
         id: commit.id,
         short: commit.short_id.slice(0, 7),
-        branches: commit.refs.filter((r) => classifyRef(r, remotes) === "branch"),
+        branches: commit.refs.filter(
+          (r) => isRealBranchRef(r, remotes) && classifyRef(r, remotes) === "branch",
+        ),
+        remoteBranches: commit.refs.filter(
+          (r) => isRealBranchRef(r, remotes) && classifyRef(r, remotes) === "remote",
+        ),
+        branchUpstreams,
+        remotes,
         isHead: commit.refs.includes("HEAD"),
         detached: detachedHead(summary) !== null,
         currentBranch: detachedHead(summary) ? null : (summary?.branch ?? null),
