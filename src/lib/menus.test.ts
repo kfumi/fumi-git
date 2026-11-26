@@ -6,10 +6,13 @@ import {
   detachedHead,
   commitMenu,
   remoteMenu,
+  worktreeMenu,
   type BranchTarget,
   type CommitTarget,
   type MenuActions,
   type RemoteTarget,
+  type WorktreeMenuActions,
+  type WorktreeTarget,
 } from "./menus";
 
 /** 全部动作齐备的包（后续工单接入的动作也一并给上，用于断言「接上之后菜单长什么样」） */
@@ -40,6 +43,7 @@ function fullActions() {
     compareWithHead: vi.fn(),
     amendMessage: vi.fn(),
     undoCommit: vi.fn(),
+    worktreeFrom: vi.fn(),
   } satisfies MenuActions;
 }
 
@@ -98,8 +102,68 @@ const commit = (over: Partial<CommitTarget> = {}): CommitTarget => ({
   ...over,
 });
 
-describe("branchMenu（本地分支）", () => {
-  it("02 阶段：只出现本票能力支撑的项，不留占位项", () => {
+const worktree = (over: Partial<WorktreeTarget> = {}): WorktreeTarget => ({
+  path: "D:/work/demo-feat",
+  branch: "feat/login",
+  current: false,
+  locked: false,
+  prunable: false,
+  ...over,
+});
+
+const worktreeActions = (): WorktreeMenuActions => ({
+  openWorktree: vi.fn(),
+  lockWorktree: vi.fn(),
+  unlockWorktree: vi.fn(),
+  removeWorktree: vi.fn(),
+  pruneWorktrees: vi.fn(),
+  copy: vi.fn(),
+});
+
+describe("worktreeMenu（工作树）", () => {
+  it("常规条目：打开 / 复制路径 → 锁定 → 移除（danger 独占末组）", () => {
+    expect(trace(worktreeMenu(worktree(), worktreeActions()))).toEqual([
+      "打开",
+      "复制路径",
+      "──",
+      "锁定…",
+      "──",
+      "移除…",
+    ]);
+    expect(itemOf(worktreeMenu(worktree(), worktreeActions()), "移除…").danger).toBe(true);
+  });
+
+  it("当前工作树：打开与移除禁用；已锁定时「锁定…」换成「解锁」", () => {
+    const cur = worktreeMenu(worktree({ current: true }), worktreeActions());
+    expect(itemOf(cur, "打开")).toMatchObject({ disabled: true, hint: "当前工作树" });
+    expect(itemOf(cur, "移除…")).toMatchObject({ disabled: true, hint: "当前工作树" });
+
+    const locked = worktreeMenu(worktree({ locked: true }), worktreeActions());
+    expect(trace(locked)).toContain("解锁");
+    expect(trace(locked)).not.toContain("锁定…");
+    expect(itemOf(locked, "移除…")).toMatchObject({ disabled: true, hint: "先解锁" });
+  });
+
+  it("失效条目：只剩「清理失效条目…」，其余动作不出现", () => {
+    const stale = worktreeMenu(worktree({ prunable: true }), worktreeActions());
+    expect(trace(stale)).toEqual(["清理失效条目…"]);
+  });
+
+  it("动作透传路径", () => {
+    const a = worktreeActions();
+    const items = worktreeMenu(worktree({ path: "D:/work/wt" }), a);
+    itemOf(items, "打开").onSelect?.();
+    itemOf(items, "锁定…").onSelect?.();
+    itemOf(items, "移除…").onSelect?.();
+    itemOf(items, "复制路径").onSelect?.();
+    expect(a.openWorktree).toHaveBeenCalledWith("D:/work/wt");
+    expect(a.lockWorktree).toHaveBeenCalledWith("D:/work/wt");
+    expect(a.removeWorktree).toHaveBeenCalledWith("D:/work/wt");
+    expect(a.copy).toHaveBeenCalledWith("D:/work/wt", "路径");
+  });
+});
+
+describe("branchMenu（本地分支）", () => {  it("02 阶段：只出现本票能力支撑的项，不留占位项", () => {
     expect(trace(branchMenu(branch(), baseActions()))).toEqual([
       "检出",
       "从此处新建分支…",
@@ -116,6 +180,7 @@ describe("branchMenu（本地分支）", () => {
     expect(trace(branchMenu(branch(), fullActions()))).toEqual([
       "检出",
       "从此处新建分支…",
+      "在新建工作树中检出…",
       "将当前分支变基到此分支…",
       "合并到当前分支…",
       "──",
@@ -129,6 +194,12 @@ describe("branchMenu（本地分支）", () => {
       "──",
       "删除…",
     ]);
+  });
+
+  it("「在新建工作树中检出…」把该分支交给工作树对话框", () => {
+    const a = fullActions();
+    itemOf(branchMenu(branch({ name: "feat/x" }), a), "在新建工作树中检出…").onSelect?.();
+    expect(a.worktreeFrom).toHaveBeenCalledWith("feat/x");
   });
 
   it("当前分支：检出与删除禁用并给出原因，破坏性项沉底", () => {

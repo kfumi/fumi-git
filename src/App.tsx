@@ -21,6 +21,7 @@ import { ToastHost } from "./components/ToastHost";
 import { DialogHost } from "./components/DialogHost";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ConflictDialog } from "./components/ConflictDialog";
+import { WorktreeDialog } from "./components/WorktreeDialog";
 
 const SIDEBAR_MIN = 140;
 const SIDEBAR_MAX = 340;
@@ -129,6 +130,7 @@ export default function App() {
       <DialogHost />
       <SettingsDialog />
       <ConflictDialog />
+      <WorktreeDialog />
     </div>
   );
 }

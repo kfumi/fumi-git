@@ -65,6 +65,8 @@ export interface MenuActions {
   amendMessage?: (commitId: string) => void;
   /** 撤销该提交（仅 HEAD）：软重置到父提交，改动退回暂存区 */
   undoCommit?: (commitId: string) => void;
+  /** 以该分支为起点新建工作树 */
+  worktreeFrom?: (branch: string) => void;
 }
 
 /** 侧栏本地分支菜单需要的动作（后续工单接入的仍是可选，缺席即该项不出现） */
@@ -81,6 +83,7 @@ export type BranchMenuActions = Pick<
   | "unsetUpstream"
   | "pushBranch"
   | "fetchForBranch"
+  | "worktreeFrom"
 >;
 
 /** 侧栏远程分支菜单需要的动作 */
@@ -119,6 +122,7 @@ export type CommitMenuActions = Pick<
   | "unsetUpstream"
   | "pushBranch"
   | "fetchForBranch"
+  | "worktreeFrom"
   | "compareWithHead"
   | "checkoutCommit"
   | "createTag"
@@ -216,6 +220,13 @@ export function localBranchOps(t: BranchTarget, a: BranchMenuActions): MenuItem[
       onSelect: () => a.createBranchFrom(t.name, `分支 ${t.name}`),
     },
   ];
+  if (a.worktreeFrom) {
+    move.push({
+      label: "在新建工作树中检出…",
+      hint: t.detached ? undefined : "worktree",
+      onSelect: () => a.worktreeFrom!(t.name),
+    });
+  }
   if (a.rebaseOnto) {
     move.push({
       label: "将当前分支变基到此分支…",
@@ -365,6 +376,61 @@ export function branchMenu(t: BranchTarget, a: BranchMenuActions): MenuItem[] {
 /** 侧栏「远程分支」右键菜单 */
 export function remoteMenu(t: RemoteTarget, a: RemoteMenuActions): MenuItem[] {
   return remoteBranchOps(t, a);
+}
+
+/** 侧栏「工作树」分区的一行 */
+export interface WorktreeTarget {
+  /** 工作树目录（完整路径） */
+  path: string;
+  /** 该工作树检出的分支短名；分离 HEAD 为 null */
+  branch: string | null;
+  /** 是否当前打开的工作树 */
+  current: boolean;
+  /** 是否已锁定（locked 有值即锁定，原因可能为空串） */
+  locked: boolean;
+  /** 是否失效（目录已被删除，只能清理） */
+  prunable: boolean;
+}
+
+export type WorktreeMenuActions = {
+  openWorktree: (path: string) => void;
+  lockWorktree: (path: string) => void;
+  unlockWorktree: (path: string) => void;
+  removeWorktree: (path: string) => void;
+  pruneWorktrees: () => void;
+  copy: (text: string, label: string) => void;
+};
+
+/**
+ * 工作树右键菜单（2026-11-26）：打开 → 复制路径 → ── → 锁定 / 解锁 → ── → 移除。
+ * 失效条目只剩「清理失效条目…」——目录都不在了，检出与锁定没有意义。
+ */
+export function worktreeMenu(t: WorktreeTarget, a: WorktreeMenuActions): MenuItem[] {
+  if (t.prunable) {
+    return [{ label: "清理失效条目…", onSelect: () => a.pruneWorktrees() }];
+  }
+  const open: MenuItem[] = [
+    {
+      label: "打开",
+      hint: t.current ? "当前工作树" : "open",
+      disabled: t.current,
+      onSelect: () => a.openWorktree(t.path),
+    },
+    { label: "复制路径", onSelect: () => a.copy(t.path, "路径") },
+  ];
+  const lock: MenuItem[] = t.locked
+    ? [{ label: "解锁", hint: "unlock", onSelect: () => a.unlockWorktree(t.path) }]
+    : [{ label: "锁定…", hint: "lock", onSelect: () => a.lockWorktree(t.path) }];
+  const destroy: MenuItem[] = [
+    {
+      label: "移除…",
+      hint: t.current ? "当前工作树" : t.locked ? "先解锁" : undefined,
+      disabled: t.current || t.locked,
+      danger: true,
+      onSelect: () => a.removeWorktree(t.path),
+    },
+  ];
+  return grouped([open, lock, destroy]);
 }
 
 /** 历史列表「提交」右键菜单 */

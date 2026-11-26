@@ -187,6 +187,7 @@ export function GraphList() {
   const pushToRemote = useRepo((s) => s.pushToRemote);
   const fetchRemoteFlow = useRepo((s) => s.fetchRemoteFlow);
   const deleteRemoteBranchFlow = useRepo((s) => s.deleteRemoteBranchFlow);
+  const createWorktreeFlow = useRepo((s) => s.createWorktreeFlow);
 
   // 分支子菜单要的两份查表：本地分支 → 上游、远程 ref 拆远端名
   const branchUpstreams = useMemo(() => {
@@ -229,6 +230,7 @@ export function GraphList() {
     pushToRemote: (remote, branch) => void pushToRemote(remote, branch),
     fetch: (remote) => void fetchRemoteFlow(remote),
     deleteRemoteBranch: (remote, branch) => void deleteRemoteBranchFlow(remote, branch),
+    worktreeFrom: (b) => createWorktreeFlow(b),
   };
 
   const openCommitMenu = (e: React.MouseEvent, commit: CommitEntry) => {

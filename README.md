@@ -65,6 +65,13 @@ FumiGit 的两条硬约束：
 - 「合并 X 到当前分支」：侧栏分支右键、图谱提交右键两个入口
 - stash push / list / diff / apply / pop / drop
 
+### 工作树
+
+- 侧栏列出仓库的全部 `git worktree`（目录 / 分支 / 当前 / 锁定 / 失效），点击即切换过去
+- 新建（已存在的分支直接检出，不存在的从当前 HEAD 创建）、移除、锁定 / 解锁、清理失效条目
+- 移除前检查**目标**工作树是否脏，有未提交改动时列出文件并要求显式强制
+- 在 linked worktree 里自动刷新同样有效（监听 gitdir 与公共目录，不只 `root/.git`）
+
 ### 远程
 
 - fetch / pull / push，push 上游（`push -u`）

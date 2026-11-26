@@ -17,6 +17,7 @@ import type {
   RepoStatus,
   StashEntry,
   UserIdentity,
+  WorktreeEntry,
 } from "./types";
 
 const cmd = <T,>(name: string, args?: Record<string, unknown>): Promise<T> =>
@@ -42,11 +43,9 @@ export const ipc = {
   }) => cmd<void>("set_appearance", p),
   removeRecent: (path: string) => cmd<void>("remove_recent", { path }),
 
-  /** 弹出系统目录选择器；取消返回 null */
-  pickDirectory: () =>
-    openDialog({ directory: true, multiple: false, title: "选择 git 仓库目录" }) as Promise<
-      string | null
-    >,
+  /** 弹出系统目录选择器；取消返回 null。title 可覆盖对话框标题（新建工作树等场景） */
+  pickDirectory: (title = "选择 git 仓库目录") =>
+    openDialog({ directory: true, multiple: false, title }) as Promise<string | null>,
   openRepo: (path: string) => cmd<RepoMeta>("open_repo", { path }),
 
   /**
@@ -87,6 +86,21 @@ export const ipc = {
     cmd<void>("reset_branch", { target, mode }),
   /** 撤销 HEAD 提交（软重置到父提交，改动退回暂存区）；返回结果文案 */
   undoCommit: () => cmd<string>("undo_commit"),
+
+  // ── git linked worktree（工作树）──
+  listWorktrees: () => cmd<WorktreeEntry[]>("list_worktrees"),
+  /** 新建工作树：分支已存在则直接检出，否则从当前 HEAD 新建 */
+  worktreeAdd: (path: string, branch: string) =>
+    cmd<void>("worktree_add", { path, branch }),
+  worktreeRemove: (path: string, force: boolean) =>
+    cmd<void>("worktree_remove", { path, force }),
+  worktreeLock: (path: string, reason?: string) =>
+    cmd<void>("worktree_lock", { path, reason: reason ?? null }),
+  worktreeUnlock: (path: string) => cmd<void>("worktree_unlock", { path }),
+  worktreePrune: () => cmd<void>("worktree_prune"),
+  /** 目标工作树里的未提交文件（移除前拦截）；目录已失效时返回空 */
+  worktreeDirtyFiles: (path: string) =>
+    cmd<string[]>("worktree_dirty_files", { path }),
   deleteBranch: (name: string, force: boolean) => cmd<void>("delete_branch", { name, force }),
   branchUnmergedCount: (name: string) => cmd<number>("branch_unmerged_count", { name }),
   renameBranch: (oldName: string, newName: string) =>

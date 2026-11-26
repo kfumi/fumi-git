@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_LOG_FILTER, filterCommits, REPO_CHANGE_SUPPRESS_MS, useRepo } from "./repo";
 import { authorPattern } from "../lib/filterMenu";
-import type { CommitEntry, RepoStatus } from "../lib/types";
+import type { CommitEntry, RepoStatus, WorktreeEntry } from "../lib/types";
 
 // 打桩 IPC（spec 测试决策：前端 store 以打桩 IPC 测状态流转）
 vi.mock("../lib/ipc", () => {
@@ -65,6 +65,13 @@ vi.mock("../lib/ipc", () => {
     rebase: vi.fn(async () => ""),
     getCompare: vi.fn(async () => ({ base: null, head: null, files: [], patch: "" })),
     amendMessage: vi.fn(async () => ""),
+    listWorktrees: vi.fn(async () => []),
+    worktreeAdd: vi.fn(async () => {}),
+    worktreeRemove: vi.fn(async () => {}),
+    worktreeLock: vi.fn(async () => {}),
+    worktreeUnlock: vi.fn(async () => {}),
+    worktreePrune: vi.fn(async () => {}),
+    worktreeDirtyFiles: vi.fn(async () => []),
   };
   return {
     ipc: ipcMock,
@@ -2116,6 +2123,177 @@ describe("图谱筛选：请求竞态与失败自愈", () => {
   });
 });
 
+describe("工作树管理（git linked worktree）", () => {
+  const meta = { name: "demo", path: "D:/demo", branch: "main" };
+  const asMock = (fn: unknown) => fn as ReturnType<typeof vi.fn>;
+  const wt = (over: Partial<WorktreeEntry> = {}): WorktreeEntry => ({
+    path: "D:/demo-feat",
+    head: "abc1234",
+    branch: "feat",
+    detached: false,
+    bare: false,
+    locked: null,
+    prunable: null,
+    current: false,
+    ...over,
+  });
+  const seed = (patch: Partial<ReturnType<typeof useRepo.getState>> = {}) =>
+    useRepo.setState({
+      meta,
+      summary: { branch: "main", upstream: null, ahead: 0, behind: 0 },
+      status: { staged: [], unstaged: [], unmerged: [], operation: null, branch: "main" },
+      worktrees: [wt({ path: "D:/demo", branch: "main", current: true }), wt()],
+      dialog: null,
+      toasts: [],
+      ...patch,
+    });
+  const logOk = () => {
+    asMock(ipc.getLog).mockResolvedValue({ commits: [], done: true });
+    asMock(ipc.getBranchSummary).mockResolvedValue(null);
+    asMock(ipc.listRefs).mockResolvedValue([]);
+    asMock(ipc.listRemotes).mockResolvedValue([]);
+    asMock(ipc.listWorktrees).mockResolvedValue([]);
+  };
+  const lastToast = () => {
+    const t = useRepo.getState().toasts;
+    return t[t.length - 1];
+  };
+
+  it("refresh 把工作树列表拉进来（主工作树在首位）", async () => {
+    seed({ worktrees: [] });
+    logOk();
+    asMock(ipc.listWorktrees).mockResolvedValue([
+      wt({ path: "D:/demo", current: true }),
+      wt({ path: "D:/demo-feat" }),
+    ]);
+    await useRepo.getState().refresh();
+    const list = useRepo.getState().worktrees;
+    expect(list).toHaveLength(2);
+    expect(list[0].current).toBe(true);
+  });
+
+  it("refreshWorktrees：只重拉列表，不碰日志", async () => {
+    seed();
+    asMock(ipc.listWorktrees).mockResolvedValue([wt({ path: "D:/only" })]);
+    asMock(ipc.getLog).mockClear();
+    await useRepo.getState().refreshWorktrees();
+    expect(useRepo.getState().worktrees.map((w) => w.path)).toEqual(["D:/only"]);
+    expect(ipc.getLog).not.toHaveBeenCalled();
+  });
+
+  it("applyRepoChange：worktrees 分类只刷新工作树，不触发整轮刷新", async () => {
+    seed();
+    asMock(ipc.listWorktrees).mockResolvedValue([wt({ path: "D:/external" })]);
+    asMock(ipc.getLog).mockClear();
+    asMock(ipc.getStatus).mockClear();
+    useRepo.getState().applyRepoChange({
+      index: false,
+      refs: false,
+      head: false,
+      worktree: false,
+      worktrees: true,
+    });
+    await vi.waitFor(() => expect(useRepo.getState().worktrees[0].path).toBe("D:/external"));
+    expect(ipc.getLog).not.toHaveBeenCalled();
+  });
+
+  it("openWorktree：当前工作树不重复打开；其它工作树走 openRepo", async () => {
+    seed();
+    asMock(ipc.openRepo).mockClear();
+    await useRepo.getState().openWorktree("D:/demo");
+    expect(ipc.openRepo).not.toHaveBeenCalled();
+
+    asMock(ipc.openRepo).mockResolvedValue({ name: "demo-feat", path: "D:/demo-feat", branch: "feat" });
+    logOk();
+    await useRepo.getState().openWorktree("D:/demo-feat");
+    expect(ipc.openRepo).toHaveBeenCalledWith("D:/demo-feat");
+  });
+
+  it("removeWorktreeFlow：干净时一次确认；脏时列出目标工作树的文件并强制移除", async () => {
+    seed();
+    logOk();
+    asMock(ipc.worktreeDirtyFiles).mockResolvedValue([]);
+    await useRepo.getState().removeWorktreeFlow(wt());
+    let d = useRepo.getState().dialog!;
+    expect(d.title).toContain("D:/demo-feat");
+    expect(d.files).toBeUndefined();
+    expect(d.actions[0]).toMatchObject({ label: "移除工作树", kind: "danger" });
+    d.actions[0].run("", false);
+    await vi.waitFor(() => expect(ipc.worktreeRemove).toHaveBeenCalledWith("D:/demo-feat", false));
+    // 上一轮 runWrite 的 refresh 落地后才允许下一次写（writeBusy 会拒绝并发写）
+    await vi.waitFor(() => expect(useRepo.getState().writeBusy).toBe(false));
+
+    useRepo.setState({ dialog: null, toasts: [] });
+    asMock(ipc.worktreeRemove).mockClear();
+    asMock(ipc.worktreeDirtyFiles).mockResolvedValue(["a.txt", "new.txt"]);
+    await useRepo.getState().removeWorktreeFlow(wt());
+    d = useRepo.getState().dialog!;
+    expect(d.files).toEqual(["a.txt", "new.txt"]);
+    expect(d.actions[0].label).toBe("强制移除（丢弃改动）");
+    d.actions[0].run("", false);
+    await vi.waitFor(() => expect(ipc.worktreeRemove).toHaveBeenCalledWith("D:/demo-feat", true));
+  });
+
+  it("removeWorktreeFlow：当前工作树直接拒绝；锁定工作树要求先解锁", async () => {
+    seed();
+    asMock(ipc.worktreeRemove).mockClear();
+    await useRepo.getState().removeWorktreeFlow(wt({ current: true }));
+    expect(ipc.worktreeRemove).not.toHaveBeenCalled();
+    expect(lastToast()).toMatchObject({ kind: "err" });
+    expect(lastToast().text).toContain("当前打开的工作树");
+
+    useRepo.setState({ dialog: null, toasts: [] });
+    asMock(ipc.worktreeDirtyFiles).mockClear();
+    await useRepo.getState().removeWorktreeFlow(wt({ locked: "测试" }));
+    const d = useRepo.getState().dialog!;
+    expect(d.message).toContain("已锁定");
+    expect(d.actions[0].label).toBe("解锁并移除");
+    // 不查脏文件：先解锁这一步就够
+    expect(ipc.worktreeDirtyFiles).not.toHaveBeenCalled();
+  });
+
+  it("lockWorktreeFlow：原因可留空；pruneWorktreesFlow 列出失效条目后清理", async () => {
+    seed();
+    logOk();
+    useRepo.getState().lockWorktreeFlow(wt());
+    let d = useRepo.getState().dialog!;
+    expect(d.input).toBeDefined();
+    d.actions[0].run("  维护中  ", false);
+    await vi.waitFor(() => expect(ipc.worktreeLock).toHaveBeenCalledWith("D:/demo-feat", "维护中"));
+    await vi.waitFor(() => expect(useRepo.getState().writeBusy).toBe(false));
+
+    useRepo.setState({ dialog: null, toasts: [] });
+    useRepo.getState().lockWorktreeFlow(wt({ path: "D:/other" }));
+    d = useRepo.getState().dialog!;
+    asMock(ipc.worktreeLock).mockClear();
+    d.actions[0].run("", false);
+    await vi.waitFor(() => expect(ipc.worktreeLock).toHaveBeenCalledWith("D:/other", undefined));
+    await vi.waitFor(() => expect(useRepo.getState().writeBusy).toBe(false));
+
+    useRepo.setState({ dialog: null, toasts: [] });
+    useRepo.getState().pruneWorktreesFlow();
+    expect(lastToast()).toMatchObject({ kind: "ok", text: "没有失效的工作树" });
+
+    useRepo.setState({
+      worktrees: [wt({ path: "D:/gone", prunable: "missing" }), wt()],
+      toasts: [],
+    });
+    useRepo.getState().pruneWorktreesFlow();
+    d = useRepo.getState().dialog!;
+    expect(d.files).toEqual(["D:/gone"]);
+    d.actions[0].run("", false);
+    await vi.waitFor(() => expect(ipc.worktreePrune).toHaveBeenCalled());
+  });
+
+  it("createWorktreeFlow / closeWorktreeDialog 控制对话框开关与预填分支", () => {
+    seed();
+    useRepo.getState().createWorktreeFlow("feat/x");
+    expect(useRepo.getState().worktreeDialog).toEqual({ prefillBranch: "feat/x" });
+    useRepo.getState().closeWorktreeDialog();
+    expect(useRepo.getState().worktreeDialog).toBeNull();
+  });
+});
+
 describe("刷新编排：单飞合并 / 档位 / 分流 / 写后抑制（工单 03）", () => {
   const meta = { name: "demo", path: "D:/demo", branch: "main" };
   type Seed = Partial<ReturnType<typeof useRepo.getState>>;
@@ -2198,7 +2376,7 @@ describe("刷新编排：单飞合并 / 档位 / 分流 / 写后抑制（工单 
   it("分流：index / worktree 事件只重拉 status（零 log），refs 事件才重拉 log", async () => {
     seed();
 
-    useRepo.getState().applyRepoChange({ index: true, refs: false, head: false, worktree: false });
+    useRepo.getState().applyRepoChange({ index: true, refs: false, head: false, worktree: false, worktrees: false });
     await flush();
     expect(asMock(ipc.getLog)).not.toHaveBeenCalled();
     expect(asMock(ipc.getStatus)).toHaveBeenCalledTimes(1);
@@ -2207,12 +2385,12 @@ describe("刷新编排：单飞合并 / 档位 / 分流 / 写后抑制（工单 
     expect(asMock(ipc.listRefs)).not.toHaveBeenCalled();
     expect(asMock(ipc.listRemotes)).not.toHaveBeenCalled();
 
-    useRepo.getState().applyRepoChange({ index: false, refs: false, head: false, worktree: true });
+    useRepo.getState().applyRepoChange({ index: false, refs: false, head: false, worktree: true, worktrees: false });
     await flush();
     expect(asMock(ipc.getLog)).not.toHaveBeenCalled(); // 工作区文件变同样不重拉 log
     expect(asMock(ipc.getStatus)).toHaveBeenCalledTimes(2);
 
-    useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false });
+    useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false, worktrees: false });
     await flush();
     expect(asMock(ipc.getLog)).toHaveBeenCalledTimes(1); // refs 变才重拉 log
     expect(asMock(ipc.getStatus)).toHaveBeenCalledTimes(3); // 全量里也含 status
@@ -2238,12 +2416,12 @@ describe("刷新编排：单飞合并 / 档位 / 分流 / 写后抑制（工单 
     await useRepo.getState().checkout("feat"); // 写操作自带 1 轮全量刷新
     expect(asMock(ipc.getLog)).toHaveBeenCalledTimes(1);
 
-    useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false });
+    useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false, worktrees: false });
     await flush();
     expect(asMock(ipc.getLog)).toHaveBeenCalledTimes(1); // 抑制生效：没有第二轮
 
     vi.setSystemTime(Date.now() + REPO_CHANGE_SUPPRESS_MS + 1); // 推过抑制窗口
-    useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false });
+    useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false, worktrees: false });
     await flush();
     expect(asMock(ipc.getLog)).toHaveBeenCalledTimes(2); // 窗口过后照常刷新
   });
@@ -2255,12 +2433,12 @@ describe("刷新编排：单飞合并 / 档位 / 分流 / 写后抑制（工单 
     expect(asMock(ipc.getLog)).toHaveBeenCalledTimes(1);
     expect(useRepo.getState().lastWriteAt).toBeGreaterThan(0); // 提交刚落幕就打戳了
 
-    useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false });
+    useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false, worktrees: false });
     await flush();
     expect(asMock(ipc.getLog)).toHaveBeenCalledTimes(1); // 抑制生效：没有第二轮
 
     vi.setSystemTime(Date.now() + REPO_CHANGE_SUPPRESS_MS + 1); // 推过抑制窗口
-    useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false });
+    useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false, worktrees: false });
     await flush();
     expect(asMock(ipc.getLog)).toHaveBeenCalledTimes(2); // 窗口过后照常刷新
   });
@@ -2271,7 +2449,7 @@ describe("刷新编排：单飞合并 / 档位 / 分流 / 写后抑制（工单 
     expect(useRepo.getState().lastWriteAt).toBe(0); // 打戳会把唯一的刷新抑制掉 → 必须为 0
 
     asMock(ipc.getStatus).mockClear();
-    useRepo.getState().applyRepoChange({ index: true, refs: false, head: false, worktree: false });
+    useRepo.getState().applyRepoChange({ index: true, refs: false, head: false, worktree: false, worktrees: false });
     await flush();
     expect(asMock(ipc.getStatus)).toHaveBeenCalledTimes(1); // 轻档照常跑，面板不会停在旧状态
   });
@@ -2288,12 +2466,12 @@ describe("刷新编排：单飞合并 / 档位 / 分流 / 写后抑制（工单 
     expect(asMock(ipc.getLog)).toHaveBeenCalledTimes(1);
     expect(useRepo.getState().lastWriteAt).toBeGreaterThan(0); // 合并刚落幕就打戳了
 
-    useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false });
+    useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false, worktrees: false });
     await flush();
     expect(asMock(ipc.getLog)).toHaveBeenCalledTimes(1); // 抑制生效：没有第二轮
 
     vi.setSystemTime(Date.now() + REPO_CHANGE_SUPPRESS_MS + 1); // 推过抑制窗口
-    useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false });
+    useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false, worktrees: false });
     await flush();
     expect(asMock(ipc.getLog)).toHaveBeenCalledTimes(2); // 窗口过后照常刷新
   });
@@ -2309,7 +2487,7 @@ describe("刷新编排：单飞合并 / 档位 / 分流 / 写后抑制（工单 
     expect(asMock(ipc.getLog)).toHaveBeenCalledTimes(1); // catch 里那次刷新
     expect(useRepo.getState().lastWriteAt).toBeGreaterThan(0); // 失败也打了戳
 
-    useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false });
+    useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false, worktrees: false });
     await flush();
     expect(asMock(ipc.getLog)).toHaveBeenCalledTimes(1); // 抑制生效：没有第二轮
   });
@@ -2324,7 +2502,7 @@ describe("刷新编排：单飞合并 / 档位 / 分流 / 写后抑制（工单 
     expect(useRepo.getState().lastWriteAt).toBe(0); // 窗口不得跨仓库泄漏
 
     asMock(ipc.getLog).mockClear();
-    useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false });
+    useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false, worktrees: false });
     await flush();
     expect(asMock(ipc.getLog)).toHaveBeenCalledTimes(1); // B 仓库的第一个事件照常刷新
   });

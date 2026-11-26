@@ -23,6 +23,7 @@ import type {
   RepoStatus,
   StashEntry,
   UserIdentity,
+  WorktreeEntry,
 } from "../lib/types";
 
 /** operation 文案单一来源（横幅 / 继续按钮 / toast 共用） */
@@ -137,6 +138,24 @@ interface RepoState {
   lastWriteAt: number;
   /** stash 条目列表（0 = 最新） */
   stashes: StashEntry[];
+  /** git linked worktree 列表（主工作树恒在首位） */
+  worktrees: WorktreeEntry[];
+  /** 新建工作树对话框；null = 关闭 */
+  worktreeDialog: { prefillBranch?: string } | null;
+  /** 只重拉工作树列表（watcher 的 worktrees 分类单独走这条） */
+  refreshWorktrees: () => Promise<void>;
+  /** 切换到某个工作树：把它的目录作为当前仓库打开 */
+  openWorktree: (path: string) => Promise<boolean>;
+  /** 打开新建工作树对话框；prefillBranch 预填分支（从分支右键进入时用） */
+  createWorktreeFlow: (prefillBranch?: string) => void;
+  closeWorktreeDialog: () => void;
+  /** 移除工作树：先查目标工作树是否脏，脏则弹文件清单 + 强制移除 */
+  removeWorktreeFlow: (entry: WorktreeEntry) => Promise<void>;
+  /** 锁定工作树（可选原因） */
+  lockWorktreeFlow: (entry: WorktreeEntry) => void;
+  unlockWorktree: (entry: WorktreeEntry) => Promise<void>;
+  /** 清理失效工作树条目（目录已被删除的那些） */
+  pruneWorktreesFlow: () => void;
   /** 正在查看的 stash 条目及其 diff；null = 收起 */
   stashView: { index: number; patch: string | null; loading: boolean } | null;
   /** 冲突解决视图：{ 路径, 三方版本, 工作区结果原文 }；null = 收起 */
@@ -555,15 +574,17 @@ async function doRefreshOnce(
   if (!meta) return;
   try {
     const token = ++logToken;
-    const [page, status, summary, stashes, remotes, refs, identity] = await Promise.all([
-      fetchLogFirstPage(set, get, Math.max(PAGE, get().commits.length || PAGE)),
-      ipc.getStatus().catch(() => null),
-      ipc.getBranchSummary().catch(() => null),
-      ipc.stashList().catch(() => []),
-      ipc.listRemotes().catch(() => [] as string[]),
-      ipc.listRefs().catch(() => [] as RefEntry[]),
-      ipc.getUserIdentity().catch(() => null),
-    ]);
+    const [page, status, summary, stashes, remotes, refs, identity, worktrees] =
+      await Promise.all([
+        fetchLogFirstPage(set, get, Math.max(PAGE, get().commits.length || PAGE)),
+        ipc.getStatus().catch(() => null),
+        ipc.getBranchSummary().catch(() => null),
+        ipc.stashList().catch(() => []),
+        ipc.listRemotes().catch(() => [] as string[]),
+        ipc.listRefs().catch(() => [] as RefEntry[]),
+        ipc.getUserIdentity().catch(() => null),
+        ipc.listWorktrees().catch(() => [] as WorktreeEntry[]),
+      ]);
     set({
       // 期间又有更新的日志请求 → 这份日志页作废，但其余数据面照常落地
       ...(page && token === logToken ? logPagePatch(page, get().logFilter, get()) : {}),
@@ -572,6 +593,7 @@ async function doRefreshOnce(
       stashes,
       remotes,
       refs,
+      worktrees,
       // 身份临时取不到时保留上一份：别把「只看我的」变成灰的
       identity: identity ?? get().identity,
       loadingMore: false,
@@ -670,6 +692,8 @@ export const useRepo = create<RepoState>((set, get) => ({
   refreshWaiters: [],
   lastWriteAt: 0,
   stashes: [],
+  worktrees: [],
+  worktreeDialog: null,
   stashView: null,
   conflictView: null,
   conflictChoices: {},
@@ -1300,6 +1324,141 @@ export const useRepo = create<RepoState>((set, get) => ({
     });
   },
 
+  // ── git linked worktree（工作树）─────────────────────────────────────────
+
+  refreshWorktrees: async () => {
+    if (!get().meta) return;
+    const worktrees = await ipc.listWorktrees().catch(() => null);
+    if (worktrees && get().meta) set({ worktrees });
+  },
+
+  openWorktree: async (path) => {
+    const current = get().worktrees.find((w) => w.current);
+    // 已经在当前工作树里：不重开（重开会清空选中与滚动位置，白折腾一次）
+    if (current && current.path === path) return true;
+    return get().openRepo(path);
+  },
+
+  createWorktreeFlow: (prefillBranch) => set({ worktreeDialog: { prefillBranch } }),
+
+  closeWorktreeDialog: () => set({ worktreeDialog: null }),
+
+  removeWorktreeFlow: async (entry) => {
+    if (get().writeBusy) {
+      get().pushToast("err", "有操作正在进行中，请稍候");
+      return;
+    }
+    if (entry.current) {
+      get().pushToast("err", "不能移除当前打开的工作树，先切换到别处");
+      return;
+    }
+    if (entry.prunable !== null) {
+      // 目录已经不在了，谈移除没有意义——直接给清理入口
+      get().pruneWorktreesFlow();
+      return;
+    }
+    if (entry.locked !== null) {
+      get().openDialog({
+        title: `移除工作树 ${entry.path}`,
+        message: `该工作树已锁定${entry.locked ? `（${entry.locked}）` : ""}，需先解锁才能移除。`,
+        actions: [
+          {
+            label: "解锁并移除",
+            kind: "danger",
+            run: () => {
+              void (async () => {
+                const ok = await runWrite(
+                  set,
+                  get,
+                  "解锁并移除工作树…",
+                  "已移除工作树",
+                  async () => {
+                    await ipc.worktreeUnlock(entry.path);
+                    await ipc.worktreeRemove(entry.path, false);
+                  },
+                );
+                // 目标工作树里有改动时 remove 会失败：提示走「强制移除」
+                if (!ok) get().removeWorktreeFlow({ ...entry, locked: null });
+              })();
+            },
+          },
+        ],
+      });
+      return;
+    }
+    // 脏检查查的是**目标**工作树，不是当前打开的仓库
+    const files = await ipc.worktreeDirtyFiles(entry.path).catch(() => [] as string[]);
+    const force = files.length > 0;
+    get().openDialog({
+      title: `移除工作树 ${entry.path}`,
+      message: force
+        ? "该工作树里有未提交的改动。强制移除会连同这些改动一起删掉，且无法恢复。"
+        : "移除后这个目录会被删除，工作树里检出的分支本身保留。目录中的未跟踪文件也会一并删除。",
+      files: force ? files : undefined,
+      actions: [
+        {
+          label: force ? "强制移除（丢弃改动）" : "移除工作树",
+          kind: "danger",
+          run: () => {
+            void runWrite(set, get, "移除工作树…", "已移除工作树", async () => {
+              await ipc.worktreeRemove(entry.path, force);
+            });
+          },
+        },
+      ],
+    });
+  },
+
+  lockWorktreeFlow: (entry) => {
+    get().openDialog({
+      title: `锁定工作树 ${entry.path}`,
+      message:
+        "锁定的工作树不会被「清理失效条目」误删，也不能直接移除。可附一句原因（可留空）。",
+      input: { placeholder: "锁定原因（可留空）" },
+      actions: [
+        {
+          label: "锁定",
+          kind: "primary",
+          run: (reason) => {
+            void runWrite(set, get, "锁定工作树…", "已锁定工作树", async () => {
+              await ipc.worktreeLock(entry.path, reason.trim() || undefined);
+            });
+          },
+        },
+      ],
+    });
+  },
+
+  unlockWorktree: async (entry) => {
+    await runWrite(set, get, "解锁工作树…", "已解锁工作树", async () => {
+      await ipc.worktreeUnlock(entry.path);
+    });
+  },
+
+  pruneWorktreesFlow: () => {
+    const stale = get().worktrees.filter((w) => w.prunable !== null);
+    if (stale.length === 0) {
+      get().pushToast("ok", "没有失效的工作树");
+      return;
+    }
+    get().openDialog({
+      title: "清理失效的工作树条目",
+      message: "这些工作树的目录已经不在了，清理只会删掉 git 里的注册信息，不影响任何文件。",
+      files: stale.map((w) => w.path),
+      actions: [
+        {
+          label: "清理",
+          kind: "primary",
+          run: () => {
+            void runWrite(set, get, "清理工作树…", "已清理失效条目", async () => {
+              await ipc.worktreePrune();
+            });
+          },
+        },
+      ],
+    });
+  },
+
   pushToast: (kind, text) => {
     const id = ++toastSeq;
     set({ toasts: [...get().toasts, { id, kind, text }] });
@@ -1354,6 +1513,8 @@ export const useRepo = create<RepoState>((set, get) => ({
         loadingMore: false,
         dialog: null,
         stashes: [],
+        worktrees: [],
+        worktreeDialog: null,
         stashView: null,
         conflictView: null,
         conflictChoices: {},
@@ -1405,6 +1566,8 @@ export const useRepo = create<RepoState>((set, get) => ({
       loadingMore: false,
       dialog: null,
       stashes: [],
+      worktrees: [],
+      worktreeDialog: null,
       stashView: null,
       conflictView: null,
       conflictChoices: {},
@@ -1456,8 +1619,10 @@ export const useRepo = create<RepoState>((set, get) => ({
   applyRepoChange: (change) => {
     // 自己刚写完仓库：watcher 那一轮已被写操作自己的 refresh 覆盖
     if (Date.now() - get().lastWriteAt < REPO_CHANGE_SUPPRESS_MS) return;
+    // 工作树注册信息变了：只重拉列表（提交历史与工作树无关，不必整轮刷新）
+    if (change.worktrees) void get().refreshWorktrees();
     if (change.refs || change.head) void get().refresh();
-    else void get().refreshLight();
+    else if (change.index || change.worktree) void get().refreshLight();
   },
 
   select: async (id) => {

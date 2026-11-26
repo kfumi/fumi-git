@@ -76,6 +76,29 @@ export interface RepoChange {
   refs: boolean;
   head: boolean;
   worktree: boolean;
+  /** `<公共目录>/worktrees/**` 变：只重拉工作树列表 */
+  worktrees: boolean;
+}
+
+/**
+ * 一个 git linked worktree（`git worktree list --porcelain` 的一条记录）。
+ * 注意与「工作区」区分：工作区是当前目录里未提交的改动，工作树是另开的检出目录。
+ */
+export interface WorktreeEntry {
+  /** 工作树目录（git 原样输出，正斜杠） */
+  path: string;
+  /** 检出提交的短 hash */
+  head: string | null;
+  /** 分支短名；分离 HEAD 为 null */
+  branch: string | null;
+  detached: boolean;
+  bare: boolean;
+  /** 锁定原因（有值即锁定；原因可为空串） */
+  locked: string | null;
+  /** 失效原因（目录已被删除等，可被清理） */
+  prunable: string | null;
+  /** 是否是当前打开的这个工作树 */
+  current: boolean;
 }
 
 /** 冲突文件三方内容（index stages；文件不在某 stage 时为 null） */

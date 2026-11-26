@@ -17,15 +17,17 @@ import {
 import { useRepo } from "../stores/repo";
 import { groupBranches, groupRemotes } from "../lib/refs";
 import { relTime } from "../lib/format";
-import type { BranchSummary, StashEntry } from "../lib/types";
+import type { BranchSummary, StashEntry, WorktreeEntry } from "../lib/types";
 import {
   branchMenu as buildBranchMenu,
   remoteMenu as buildRemoteMenu,
+  worktreeMenu as buildWorktreeMenu,
   detachedHead,
   type BranchMenuActions,
   type BranchTarget,
   type RemoteMenuActions,
   type RemoteTarget,
+  type WorktreeMenuActions,
 } from "../lib/menus";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 
@@ -91,11 +93,24 @@ export function Sidebar() {
   const pushBranchFlow = useRepo((s) => s.pushBranchFlow);
   const fetchForBranch = useRepo((s) => s.fetchForBranch);
   const rebaseOntoFlow = useRepo((s) => s.rebaseOntoFlow);
+  const worktrees = useRepo((s) => s.worktrees);
+  const openWorktree = useRepo((s) => s.openWorktree);
+  const createWorktreeFlow = useRepo((s) => s.createWorktreeFlow);
+  const removeWorktreeFlow = useRepo((s) => s.removeWorktreeFlow);
+  const lockWorktreeFlow = useRepo((s) => s.lockWorktreeFlow);
+  const unlockWorktree = useRepo((s) => s.unlockWorktree);
+  const pruneWorktreesFlow = useRepo((s) => s.pruneWorktreesFlow);
   // 分支右键菜单：{ 位置, 目标 }；菜单项由 lib/menus.ts 单点构造（ui-spec §4）
   const [branchMenu, setBranchMenu] = useState<{
     x: number;
     y: number;
     target: BranchTarget;
+  } | null>(null);
+  // 工作树右键菜单：{ 位置, 条目 }
+  const [worktreeMenu, setWorktreeMenu] = useState<{
+    x: number;
+    y: number;
+    entry: WorktreeEntry;
   } | null>(null);
   // 远程分支右键菜单：{ 位置, 目标 }
   const [remoteMenu, setRemoteMenu] = useState<{
@@ -128,10 +143,29 @@ export function Sidebar() {
     unsetUpstream: (b) => void unsetUpstream(b),
     pushBranch: (b) => void pushBranchFlow(b),
     fetchForBranch: (b) => void fetchForBranch(b),
+    worktreeFrom: (b) => createWorktreeFlow(b),
     checkoutRemote: (full, branch) => void checkoutRemote(full, branch),
     pushToRemote: (remote, branch) => void pushToRemote(remote, branch),
     fetch: (remote) => void fetchRemoteFlow(remote),
     deleteRemoteBranch: (remote, branch) => void deleteRemoteBranchFlow(remote, branch),
+  };
+
+  const worktreeActions: WorktreeMenuActions = {
+    openWorktree: (p) => void openWorktree(p),
+    lockWorktree: (p) => {
+      const entry = worktrees.find((w) => w.path === p);
+      if (entry) lockWorktreeFlow(entry);
+    },
+    unlockWorktree: (p) => {
+      const entry = worktrees.find((w) => w.path === p);
+      if (entry) void unlockWorktree(entry);
+    },
+    removeWorktree: (p) => {
+      const entry = worktrees.find((w) => w.path === p);
+      if (entry) void removeWorktreeFlow(entry);
+    },
+    pruneWorktrees: () => pruneWorktreesFlow(),
+    copy: (text, label) => void copyText(text, label),
   };
 
   const openBranchMenu = (e: React.MouseEvent, name: string) => {
@@ -342,6 +376,60 @@ export function Sidebar() {
           y={remoteMenu.y}
           items={buildRemoteMenu(remoteMenu.target, menuActions)}
           onClose={() => setRemoteMenu(null)}
+        />
+      )}
+
+      {/* 工作树：分支之后、贮藏之前——「这些分支此刻各挂在哪个目录」 */}
+      <SectionHeader
+        label="工作树"
+        count={worktrees.length}
+        open={sectionOpen("worktrees")}
+        onToggle={() => toggleSection("worktrees")}
+        action={
+          <button
+            title="新建工作树"
+            aria-label="新建工作树"
+            onClick={() => createWorktreeFlow()}
+            className="flex h-5 w-5 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-accent-ink"
+          >
+            <Plus size={12} aria-hidden />
+          </button>
+        }
+      />
+      {sectionOpen("worktrees") && (
+        <>
+          {worktrees.length === 0 && (
+            <p className="px-2 pb-1 text-[0.6875rem] text-faint">暂无工作树</p>
+          )}
+          {worktrees.map((w) => (
+            <WorktreeRow
+              key={w.path}
+              entry={w}
+              onSelect={() => void openWorktree(w.path)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setWorktreeMenu({ x: e.clientX, y: e.clientY, entry: w });
+              }}
+            />
+          ))}
+        </>
+      )}
+
+      {worktreeMenu && (
+        <ContextMenu
+          x={worktreeMenu.x}
+          y={worktreeMenu.y}
+          items={buildWorktreeMenu(
+            {
+              path: worktreeMenu.entry.path,
+              branch: worktreeMenu.entry.branch,
+              current: worktreeMenu.entry.current,
+              locked: worktreeMenu.entry.locked !== null,
+              prunable: worktreeMenu.entry.prunable !== null,
+            },
+            worktreeActions,
+          )}
+          onClose={() => setWorktreeMenu(null)}
         />
       )}
 
@@ -627,6 +715,80 @@ function BranchRow({
           </span>
         )}
       </span>
+    </button>
+  );
+}
+
+/** 路径的末段（目录名）；尾部斜杠先去掉再取 */
+function baseName(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const i = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  return i === -1 ? trimmed : trimmed.slice(i + 1);
+}
+
+/** 工作树行：目录名 + 分支徽章 + 锁定/失效标记（ui-spec §4「侧栏工作树分区」） */
+function WorktreeRow({
+  entry,
+  onSelect,
+  onContextMenu,
+}: {
+  entry: WorktreeEntry;
+  onSelect: () => void;
+  onContextMenu: (e: React.MouseEvent) => void;
+}) {
+  const name = baseName(entry.path) || entry.path;
+  const stale = entry.prunable !== null;
+  return (
+    <button
+      onClick={onSelect}
+      onContextMenu={onContextMenu}
+      title={
+        entry.path +
+        (entry.branch ? ` → ${entry.branch}` : entry.detached ? " → HEAD（分离）" : "") +
+        (entry.locked !== null ? `\n锁定：${entry.locked || "（无原因）"}` : "") +
+        (stale ? `\n失效：${entry.prunable}` : "")
+      }
+      className={
+        "relative flex h-7 w-full items-center gap-1.5 rounded-md pl-2 pr-2 text-left text-xs transition-colors " +
+        (entry.current
+          ? " bg-accent-soft font-medium text-ink hover:bg-sel-strong"
+          : " text-dim hover:bg-hover hover:text-ink") +
+        (stale ? " opacity-60" : "")
+      }
+    >
+      {entry.current && (
+        <span
+          aria-hidden
+          className="absolute left-0 top-1/2 h-3 w-[2px] -translate-y-1/2 rounded-full bg-accent"
+        />
+      )}
+      <Folder
+        size={11}
+        aria-hidden
+        className={"shrink-0 " + (entry.current ? "text-accent-ink" : "text-faint")}
+      />
+      <span className="min-w-0 truncate">{name}</span>
+      {entry.branch && (
+        <span className="ml-auto max-w-[45%] shrink-0 truncate font-mono text-[0.625rem] text-faint">
+          {entry.branch}
+        </span>
+      )}
+      {entry.locked !== null && (
+        <span
+          title={entry.locked ? `锁定：${entry.locked}` : "已锁定"}
+          className="shrink-0 rounded-[3px] bg-warn-soft px-1 text-[0.5625rem] leading-4 text-warn"
+        >
+          锁定
+        </span>
+      )}
+      {stale && (
+        <span
+          title={entry.prunable ?? "目录已不存在"}
+          className="shrink-0 rounded-[3px] bg-bad-soft px-1 text-[0.5625rem] leading-4 text-bad"
+        >
+          失效
+        </span>
+      )}
     </button>
   );
 }
