@@ -1,5 +1,11 @@
-//! `.git` 目录监听：外部（终端、其它工具）改动仓库后自动通知前端刷新。
+//! 仓库监听：外部（终端、其它工具）改动仓库后自动通知前端刷新。
 //! 防抖策略：尾沿 500ms —— 窗口内持续有新事件就不断延后，静默后才发一次累积分类。
+//!
+//! 监听三处：本工作树的 gitdir（index / HEAD / per-worktree refs）、公共目录
+//! （公共 refs / packed-refs / 主仓 HEAD / `worktrees/**`）、工作区根（非递归）。
+//! linked worktree 的 `.git` 是**文件**不是目录，所以必须由 `GitRepo` 把
+//! `gitdir` 与 `common_dir` 传进来——早期实现硬拼 `root/.git`，在 linked worktree 下
+//! `watch` 直接报错（被调用方 `.ok()` 吞掉，表现为自动刷新静默失效）。
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -22,6 +28,8 @@ pub struct RepoChange {
     pub head: bool,
     /// 工作区文件变（`.git` 之外的路径）
     pub worktree: bool,
+    /// `<公共目录>/worktrees/**` 变：工作树列表（新建 / 删除 / 锁定）
+    pub worktrees: bool,
 }
 
 impl RepoChange {
@@ -31,38 +39,50 @@ impl RepoChange {
         self.refs || self.head
     }
     pub fn is_empty(&self) -> bool {
-        !(self.index || self.refs || self.head || self.worktree)
+        !(self.index || self.refs || self.head || self.worktree || self.worktrees)
     }
     pub fn merge(&mut self, other: RepoChange) {
         self.index |= other.index;
         self.refs |= other.refs;
         self.head |= other.head;
         self.worktree |= other.worktree;
+        self.worktrees |= other.worktrees;
     }
 }
 
 /// 把 notify 报的路径分类。纯函数，可单测。
 ///
-/// - `<root>/.git/index` → index
-/// - `<root>/.git/refs/**`、`<root>/.git/packed-refs` → refs
-/// - `<root>/.git/HEAD` → head
-/// - 其它 `<root>/.git/**`（objects / logs / ORIG_HEAD / FETCH_HEAD / *.lock）→ 不置位
-/// - 其余（`.git` 之外）→ worktree
-pub fn classify(root: &Path, paths: &[PathBuf]) -> RepoChange {
-    let git = root.join(".git");
+/// 依次按 `gitdir` → `common_dir` 前缀匹配（主仓下两者相同，linked worktree 下不同）：
+/// - `<gitdir>/index` → index
+/// - `<gitdir|common>/HEAD` → head
+/// - `<gitdir|common>/refs/**`、`packed-refs` → refs
+/// - `<common>/worktrees/**` → worktrees（工作树列表变了，与提交历史无关）
+/// - 其余 git 内部路径（objects / logs / 各类 lock）→ 不置位
+/// - 落在 `root` 之下 → worktree
+pub fn classify(root: &Path, gitdir: &Path, common_dir: &Path, paths: &[PathBuf]) -> RepoChange {
     let mut c = RepoChange::default();
     for p in paths {
-        let Ok(rel) = p.strip_prefix(&git) else {
-            c.worktree = true;
+        // 先试 gitdir，再试 common_dir；两者在 linked worktree 下互不包含
+        let rel = p
+            .strip_prefix(gitdir)
+            .or_else(|_| p.strip_prefix(common_dir))
+            .ok();
+        let Some(rel) = rel else {
+            // 不在 git 内部：只看是否落在工作区根下
+            if p.starts_with(root) {
+                c.worktree = true;
+            }
             continue;
         };
-        let first = rel.components().next();
-        match first {
+        let mut comps = rel.components();
+        match comps.next() {
             Some(std::path::Component::Normal(name)) if name == "index" => c.index = true,
             Some(std::path::Component::Normal(name)) if name == "HEAD" => c.head = true,
             Some(std::path::Component::Normal(name)) if name == "refs" || name == "packed-refs" => {
                 c.refs = true
             }
+            // `<common>/worktrees/<name>/**` 是工作树的注册信息（index / HEAD / locked 都在里面）
+            Some(std::path::Component::Normal(name)) if name == "worktrees" => c.worktrees = true,
             _ => {} // objects / logs / 各类 lock 等：不改变可见数据面
         }
     }
@@ -78,11 +98,20 @@ struct Pending {
     armed: bool,
 }
 
-pub fn start(app: &AppHandle, root: &Path) -> notify::Result<RecommendedWatcher> {
+pub fn start(
+    app: &AppHandle,
+    root: &Path,
+    gitdir: &Path,
+    common_dir: &Path,
+) -> notify::Result<RecommendedWatcher> {
     let app = app.clone();
-    // 闭包拿走一份 root 做分类，外层另留两份给两个 watch（watch 只借 &Path）
+    // 闭包拿走一份做分类，外层另留几份给 watch（watch 只借 &Path）
     let watch_root = root.to_path_buf();
-    let git_dir = root.join(".git");
+    let watch_gitdir = gitdir.to_path_buf();
+    let watch_common = common_dir.to_path_buf();
+    // 主仓下 gitdir == common_dir，别重复 watch（notify 会报重复注册）
+    let gitdir_only = watch_gitdir != watch_common;
+    let (flush_gitdir, flush_common) = (watch_gitdir.clone(), watch_common.clone());
     let worktree = root.to_path_buf();
     let pending: Arc<Mutex<Pending>> = Arc::new(Mutex::new(Pending {
         change: RepoChange::default(),
@@ -92,7 +121,8 @@ pub fn start(app: &AppHandle, root: &Path) -> notify::Result<RecommendedWatcher>
     let mut watcher = notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
         let Ok(event) = res else { return };
         let mut p = lock_pending(&pending);
-        p.change.merge(classify(&watch_root, &event.paths));
+        p.change
+            .merge(classify(&watch_root, &flush_gitdir, &flush_common, &event.paths));
         p.deadline = Some(Instant::now() + DEBOUNCE);
         if p.armed {
             return; // 已有计时线程，它会看到被推后的 deadline
@@ -112,7 +142,11 @@ pub fn start(app: &AppHandle, root: &Path) -> notify::Result<RecommendedWatcher>
             }
         }
     })?;
-    watcher.watch(&git_dir, RecursiveMode::Recursive)?;
+    // 主仓下 gitdir == common_dir，别重复 watch（notify 会报重复注册）
+    watcher.watch(&watch_gitdir, RecursiveMode::Recursive)?;
+    if gitdir_only {
+        watcher.watch(&watch_common, RecursiveMode::Recursive)?;
+    }
     watcher.watch(&worktree, RecursiveMode::NonRecursive)?;
     Ok(watcher)
 }
@@ -163,11 +197,23 @@ fn spawn_flush(app: AppHandle, pending: Arc<Mutex<Pending>>) -> std::io::Result<
 mod tests {
     use super::*;
 
-    /// 以 `repo` 为仓库根，按相对路径分类（跨平台：一律 join，不写字面分隔符）
+    /// 以 `repo` 为仓库根（主仓：gitdir == common_dir == repo/.git），按相对路径分类
     fn classify_rel(rel: &[&str]) -> RepoChange {
         let root = PathBuf::from("repo");
+        let git = root.join(".git");
         let paths: Vec<PathBuf> = rel.iter().map(|r| root.join(r)).collect();
-        classify(&root, &paths)
+        classify(&root, &git, &git, &paths)
+    }
+
+    /// linked worktree：root = repo/wt，gitdir = repo/.git/worktrees/wt，
+    /// common_dir = repo/.git（三者各不相同）。rel 是相对**仓库根**的路径。
+    fn classify_linked(rel: &[&str]) -> RepoChange {
+        let repo_root = PathBuf::from("repo");
+        let root = repo_root.join("wt");
+        let common = repo_root.join(".git");
+        let gitdir = common.join("worktrees").join("wt");
+        let paths: Vec<PathBuf> = rel.iter().map(|r| repo_root.join(r)).collect();
+        classify(&root, &gitdir, &common, &paths)
     }
 
     #[test]
@@ -225,7 +271,7 @@ mod tests {
     fn merge_unions_all_faces() {
         let mut c = classify_rel(&[".git/index"]);
         c.merge(classify_rel(&[".git/refs/tags/v1", ".git/HEAD", "README.md"]));
-        assert_eq!(c, RepoChange { index: true, refs: true, head: true, worktree: true });
+        assert_eq!(c, RepoChange { index: true, refs: true, head: true, worktree: true, worktrees: false });
         assert!(!c.is_empty());
         assert!(c.needs_log());
     }
@@ -233,6 +279,67 @@ mod tests {
     #[test]
     fn git_dir_itself_and_empty_input_are_ignored() {
         assert!(classify_rel(&[".git"]).is_empty(), ".git 目录自身不是数据面");
-        assert!(classify(&PathBuf::from("repo"), &[]).is_empty());
+        assert!(classify(&PathBuf::from("repo"), &PathBuf::from("repo/.git"), &PathBuf::from("repo/.git"), &[]).is_empty());
+    }
+
+    // ── linked worktree（`.git` 是文件；index / HEAD 在 <common>/worktrees/<name>/ 下）──
+
+    #[test]
+    fn linked_worktree_per_worktree_index_and_head_are_classified() {
+        // 本工作树自己的 gitdir 内：index / HEAD 语义优先（比 worktrees 更具体、更有用）
+        assert_eq!(
+            classify_linked(&[".git/worktrees/wt/index"]),
+            RepoChange { index: true, ..Default::default() }
+        );
+        assert_eq!(
+            classify_linked(&[".git/worktrees/wt/HEAD"]),
+            RepoChange { head: true, ..Default::default() }
+        );
+        // 本工作树自己的注册文件（gitdir / locked）不改变任何可见数据面
+        assert!(classify_linked(&[".git/worktrees/wt/gitdir"]).is_empty());
+        assert!(classify_linked(&[".git/worktrees/wt/locked"]).is_empty());
+    }
+
+    #[test]
+    fn linked_worktree_common_refs_still_set_refs() {
+        assert_eq!(
+            classify_linked(&[".git/refs/heads/main"]),
+            RepoChange { refs: true, ..Default::default() }
+        );
+        assert_eq!(
+            classify_linked(&[".git/packed-refs"]),
+            RepoChange { refs: true, ..Default::default() }
+        );
+    }
+
+    #[test]
+    fn linked_worktree_files_under_root_are_worktree_changes() {
+        let root = PathBuf::from("repo").join("wt");
+        let common = PathBuf::from("repo").join(".git");
+        let gitdir = common.join("worktrees").join("wt");
+        let c = classify(&root, &gitdir, &common, &[root.join("src/main.rs")]);
+        assert_eq!(c, RepoChange { worktree: true, ..Default::default() });
+        // 路径完全在仓库之外：什么都不置位（旧实现会误判成 worktree）
+        let outside = PathBuf::from("elsewhere").join("x.txt");
+        assert!(classify(&root, &gitdir, &common, &[outside]).is_empty());
+    }
+
+    #[test]
+    fn worktrees_dir_of_other_worktrees_sets_worktrees() {
+        // 别的工作树目录出现 / 消失 = 工作树列表变了，与提交历史无关。
+        // 用主仓视角（gitdir == common_dir）避免与「本工作树 gitdir」混淆。
+        let root = PathBuf::from("repo");
+        let git = root.join(".git");
+        let c = classify(
+            &root,
+            &git,
+            &git,
+            &[git.join("worktrees").join("other").join("gitdir")],
+        );
+        assert_eq!(c, RepoChange { worktrees: true, ..Default::default() });
+        assert!(!c.needs_log(), "工作树列表变不改变提交历史视图");
+        // 目录本身被删掉（notify 报的是父目录）
+        let c2 = classify(&root, &git, &git, &[git.join("worktrees")]);
+        assert_eq!(c2, RepoChange { worktrees: true, ..Default::default() });
     }
 }

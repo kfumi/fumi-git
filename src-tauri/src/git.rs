@@ -100,6 +100,9 @@ pub struct GitRepo {
     /// `rev-parse --absolute-git-dir`：MERGE_HEAD / rebase-merge 等中间态的锚点。
     /// linked worktree 下 `.git` 是**文件**而不是目录，所以必须问 git 要，不能硬拼 root/.git。
     pub gitdir: PathBuf,
+    /// `rev-parse --git-common-dir` 归一化的绝对路径：公共 refs / packed-refs /
+    /// `worktrees/**` 都住在这里。主仓下与 `gitdir` 相同；linked worktree 下是主仓的 `.git`。
+    pub common_dir: PathBuf,
 }
 
 impl GitRepo {
@@ -111,10 +114,15 @@ impl GitRepo {
                 dir.display()
             )));
         }
-        // 一次调用拿两行：仓库根 + gitdir（子目录打开也正确；`--absolute-git-dir` 自 git 2.13 起可用）
+        // 一次调用拿三行：仓库根 + gitdir + 公共目录（子目录打开也正确；`--absolute-git-dir` 自 git 2.13 起可用）
         let out = spawn_git(
             Some(dir),
-            &["rev-parse", "--show-toplevel", "--absolute-git-dir"],
+            &[
+                "rev-parse",
+                "--show-toplevel",
+                "--absolute-git-dir",
+                "--git-common-dir",
+            ],
             None,
         )?;
         if out.success {
@@ -127,7 +135,24 @@ impl GitRepo {
                 .next()
                 .map(PathBuf::from)
                 .unwrap_or_else(|| root.join(".git"));
-            return Ok(GitRepo { root, gitdir });
+            // `--git-common-dir` 是唯一不给绝对路径的：主仓下输出相对路径 `.git`，
+            // 必须相对仓库根解析；linked worktree 下输出的已是绝对路径（relative 时 join 等价）。
+            let common_dir = lines
+                .next()
+                .map(|p| {
+                    let p = PathBuf::from(p);
+                    if p.is_absolute() {
+                        p
+                    } else {
+                        root.join(p)
+                    }
+                })
+                .unwrap_or_else(|| gitdir.clone());
+            return Ok(GitRepo {
+                root,
+                gitdir,
+                common_dir,
+            });
         }
         let bare = spawn_git(Some(dir), &["rev-parse", "--is-bare-repository"], None)?;
         if bare.success && bare.stdout.trim() == "true" {
@@ -1158,6 +1183,223 @@ pub fn reset_branch(repo: &GitRepo, target: &str, mode: &str) -> GitResult<()> {
     }
     repo.run(&["reset", &format!("--{mode}"), target])?;
     Ok(())
+}
+
+// ── git linked worktree（工作树）──────────────────────────────────────────────
+//
+// 注意与上方 `worktree_diff` / `read_worktree_file` / `discard_worktree` 区分：
+// 那些是「工作区（working tree）」，这里才是 `git worktree` 的 linked worktree。
+
+/// 一个 linked worktree（`git worktree list --porcelain` 的一条记录）。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct WorktreeEntry {
+    /// 工作树目录（git 原样输出，正斜杠）
+    pub path: String,
+    /// 检出提交的短 hash
+    pub head: Option<String>,
+    /// 分支短名（已剥掉 `refs/heads/`）；分离 HEAD 时为 None
+    pub branch: Option<String>,
+    pub detached: bool,
+    pub bare: bool,
+    /// 锁定原因（`locked` 行存在即锁定；原因为空串时这里给 Some("")）
+    pub locked: Option<String>,
+    /// 失效原因（目录被手工删掉等；`git worktree prune` 可清理）
+    pub prunable: Option<String>,
+    /// 是否是当前打开的这个工作树
+    pub current: bool,
+}
+
+/// 路径等价判定：分隔符统一成 `/`，Windows 下大小写不敏感，忽略尾部斜杠。
+fn same_path(a: &str, b: &str) -> bool {
+    let norm = |s: &str| {
+        let s = s.replace('\\', "/");
+        let s = s.trim_end_matches('/').to_string();
+        if cfg!(windows) {
+            s.to_lowercase()
+        } else {
+            s
+        }
+    };
+    norm(a) == norm(b)
+}
+
+/// 解析 `git worktree list --porcelain`。
+///
+/// 输出是按空行分组的行记录（该命令**不支持 `-z`**）：
+/// `worktree <path>` / `HEAD <sha>` / `branch <full-ref>` | `detached` / `bare` /
+/// `locked [reason]` / `prunable [reason]`。路径可能含空格，故取 `worktree ` 之后的整行。
+fn parse_worktree_list(raw: &str, current_root: &str) -> Vec<WorktreeEntry> {
+    let mut out: Vec<WorktreeEntry> = Vec::new();
+    let mut cur: Option<WorktreeEntry> = None;
+    for line in raw.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            if let Some(w) = cur.take() {
+                out.push(w);
+            }
+            continue;
+        }
+        if let Some(path) = line.strip_prefix("worktree ") {
+            // 上一组没有以空行收尾时也要落地
+            if let Some(w) = cur.take() {
+                out.push(w);
+            }
+            cur = Some(WorktreeEntry {
+                path: path.to_string(),
+                head: None,
+                branch: None,
+                detached: false,
+                bare: false,
+                locked: None,
+                prunable: None,
+                current: same_path(path, current_root),
+            });
+            continue;
+        }
+        let Some(w) = cur.as_mut() else { continue };
+        if let Some(h) = line.strip_prefix("HEAD ") {
+            w.head = Some(h.trim().chars().take(7).collect());
+        } else if let Some(b) = line.strip_prefix("branch ") {
+            w.branch = Some(
+                b.trim()
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(b.trim())
+                    .to_string(),
+            );
+        } else if line == "detached" {
+            w.detached = true;
+        } else if line == "bare" {
+            w.bare = true;
+        } else if let Some(r) = line.strip_prefix("locked") {
+            w.locked = Some(r.trim().to_string());
+        } else if let Some(r) = line.strip_prefix("prunable") {
+            w.prunable = Some(r.trim().to_string());
+        }
+    }
+    if let Some(w) = cur {
+        out.push(w);
+    }
+    out
+}
+
+/// 列出全部 linked worktree（含主工作树）。首个条目恒为主工作树。
+pub fn list_worktrees(repo: &GitRepo) -> GitResult<Vec<WorktreeEntry>> {
+    let raw = repo.run(&["worktree", "list", "--porcelain"])?;
+    Ok(parse_worktree_list(&raw, &repo.root.to_string_lossy()))
+}
+
+/// 工作树路径参数守卫：trim + 非空 + 不以 `-` 开头（否则会被当成 git 选项）。
+fn worktree_path_arg(path: &str) -> GitResult<&str> {
+    let p = path.trim();
+    if p.is_empty() {
+        return Err(GitError::CommandFailed("工作树路径为空".into()));
+    }
+    if p.starts_with('-') {
+        return Err(GitError::CommandFailed(format!("非法工作树路径：{p}")));
+    }
+    Ok(p)
+}
+
+/// 新建工作树。分支已存在 → 直接检出到该目录；不存在 → 从当前 HEAD 建新分支再检出。
+///
+/// 「已存在」的判断必须走 `show-ref` 而不是复用 `ensure_branch_name_valid`
+/// （后者对已存在的分支会报错，而这里的已存在分支是正常用法）。
+pub fn worktree_add(repo: &GitRepo, path: &str, branch: &str) -> GitResult<()> {
+    let path = worktree_path_arg(path)?;
+    let branch = branch_arg(branch)?;
+    if branch.starts_with('-') {
+        return Err(GitError::CommandFailed(format!("非法分支名：{branch}")));
+    }
+    if repo
+        .run(&["check-ref-format", "--branch", branch])
+        .is_err()
+    {
+        return Err(GitError::CommandFailed(format!(
+            "非法分支名：{branch}（不能含空格、~ ^ : ? * [ \\ 等）"
+        )));
+    }
+    let exists = repo.run_ok(&[
+        "show-ref",
+        "--verify",
+        "--quiet",
+        &format!("refs/heads/{branch}"),
+    ]);
+    if exists {
+        repo.run(&["worktree", "add", path, branch])?;
+    } else {
+        repo.run(&["worktree", "add", "-b", branch, path])?;
+    }
+    Ok(())
+}
+
+/// 删除工作树。force=false 时 git 拒绝有未提交改动的工作树；
+/// 当前工作树与锁定工作树由 git 自身拒绝（错误原文透传）。
+pub fn worktree_remove(repo: &GitRepo, path: &str, force: bool) -> GitResult<()> {
+    let path = worktree_path_arg(path)?;
+    let mut args = vec!["worktree", "remove"];
+    if force {
+        args.push("--force");
+    }
+    args.push(path);
+    repo.run(&args)?;
+    Ok(())
+}
+
+/// 锁定工作树（防止被 prune / remove）。reason 可空。
+pub fn worktree_lock(repo: &GitRepo, path: &str, reason: Option<&str>) -> GitResult<()> {
+    let path = worktree_path_arg(path)?;
+    match reason.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(r) => repo.run(&["worktree", "lock", "--reason", r, path])?,
+        None => repo.run(&["worktree", "lock", path])?,
+    };
+    Ok(())
+}
+
+pub fn worktree_unlock(repo: &GitRepo, path: &str) -> GitResult<()> {
+    let path = worktree_path_arg(path)?;
+    repo.run(&["worktree", "unlock", path])?;
+    Ok(())
+}
+
+/// 清理失效工作树（目录已被删除的条目）。
+pub fn worktree_prune(repo: &GitRepo) -> GitResult<()> {
+    repo.run(&["worktree", "prune"])?;
+    Ok(())
+}
+
+/// 目标工作树里的未提交文件清单（供「移除前拦截」）。
+///
+/// 必须用 `git -C <path>` 查**目标**工作树——移除别的目录时，
+/// 当前打开仓库的 status 与它无关。目录已不存在（失效条目）时返回空。
+pub fn worktree_dirty_files(repo: &GitRepo, path: &str) -> GitResult<Vec<String>> {
+    let path = worktree_path_arg(path)?;
+    let dir = {
+        let p = std::path::Path::new(path);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            repo.root.join(p)
+        }
+    };
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    // spawn_git 已统一注入 core.quotepath=off
+    let out = spawn_git(
+        Some(&dir),
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        None,
+    )?;
+    if !out.success {
+        return Err(GitError::CommandFailed(out.stderr.trim().to_string()));
+    }
+    // `-z` 的每条记录形如 `XY <path>`（重命名另有来源路径，这里取展示路径即可）
+    Ok(out
+        .stdout
+        .split('\0')
+        .filter(|rec| rec.len() > 3)
+        .map(|rec| rec[3..].to_string())
+        .collect())
 }
 
 // ── 分叉拉取：最小 merge ────────────────────────────────────────────────────
@@ -2624,6 +2866,204 @@ mod tests {
         ));
         abort_operation(&r, Operation::CherryPick).unwrap();
         undo_commit(&r).unwrap();
+    }
+
+    // ── git linked worktree（工作树）──
+
+    /// 建一个带 linked worktree 的夹具：主仓在 t，工作树在 t 之外的独立目录。
+    fn repo_with_worktree() -> (TempDir, TempDir) {
+        let home = TempDir::new().unwrap();
+        let wt = home.path().join("wt-feat");
+        let t = repo();
+        commit_file(t.path(), "a.txt", "1", "base");
+        git(
+            t.path(),
+            &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
+        );
+        (t, home)
+    }
+
+    #[test]
+    fn list_worktrees_parses_main_linked_detached_locked_prunable() {
+        let (t, home) = repo_with_worktree();
+        let r = GitRepo::open(t.path()).unwrap();
+        let wt = home.path().join("wt-feat");
+
+        let list = list_worktrees(&r).unwrap();
+        assert_eq!(list.len(), 2, "主工作树 + 一个 linked：{list:?}");
+        // 主工作树恒在首位，且标记为当前
+        assert_eq!(list[0].path.replace('\\', "/"), t.path().to_string_lossy().replace('\\', "/"));
+        assert_eq!(list[0].branch.as_deref(), Some("main"));
+        assert!(list[0].current);
+        assert!(!list[0].detached);
+        assert!(list[0].head.as_ref().is_some_and(|h| h.len() == 7));
+
+        let feat = list.iter().find(|w| w.branch.as_deref() == Some("feat")).unwrap();
+        assert!(feat.path.ends_with("wt-feat"));
+        assert!(!feat.current, "linked worktree 不是当前工作树");
+
+        // 分离 HEAD 的工作树
+        let det = home.path().join("wt-detached");
+        git(
+            t.path(),
+            &["worktree", "add", "-q", "--detach", det.to_str().unwrap()],
+        );
+        let list2 = list_worktrees(&r).unwrap();
+        let d = list2.iter().find(|w| w.path.ends_with("wt-detached")).unwrap();
+        assert!(d.detached);
+        assert!(d.branch.is_none());
+
+        // 锁定（带原因）
+        worktree_lock(&r, wt.to_str().unwrap(), Some("测试锁定")).unwrap();
+        let list3 = list_worktrees(&r).unwrap();
+        let locked = list3.iter().find(|w| w.branch.as_deref() == Some("feat")).unwrap();
+        assert_eq!(locked.locked.as_deref(), Some("测试锁定"));
+        worktree_unlock(&r, wt.to_str().unwrap()).unwrap();
+        let list4 = list_worktrees(&r).unwrap();
+        assert!(list4.iter().all(|w| w.locked.is_none()));
+
+        // 手工删掉目录 → prunable
+        fs::remove_dir_all(&det).unwrap();
+        let list5 = list_worktrees(&r).unwrap();
+        let gone = list5.iter().find(|w| w.path.ends_with("wt-detached")).unwrap();
+        assert!(gone.prunable.is_some(), "目录没了应标记失效：{gone:?}");
+        worktree_prune(&r).unwrap();
+        let list6 = list_worktrees(&r).unwrap();
+        assert!(list6.iter().all(|w| !w.path.ends_with("wt-detached")));
+        assert_eq!(list6.len(), 2);
+    }
+
+    #[test]
+    fn list_worktrees_marks_current_inside_linked_worktree() {
+        let (t, home) = repo_with_worktree();
+        let _ = &t;
+        let wt = home.path().join("wt-feat");
+        // 从 linked worktree 里看：当前项应是它自己，不是主仓
+        let rw = GitRepo::open(&wt).unwrap();
+        assert!(wt.join(".git").is_file(), "夹具必须是 linked worktree（.git 为文件）");
+        let list = list_worktrees(&rw).unwrap();
+        let current: Vec<&str> = list.iter().filter(|w| w.current).map(|w| w.path.as_str()).collect();
+        assert_eq!(current.len(), 1, "只能有一个当前工作树：{list:?}");
+        assert!(current[0].ends_with("wt-feat"));
+    }
+
+    #[test]
+    fn worktree_add_new_and_existing_branch() {
+        let t = repo();
+        commit_file(t.path(), "a.txt", "1", "base");
+        git(t.path(), &["branch", "existing"]);
+        let r = GitRepo::open(t.path()).unwrap();
+        let home = TempDir::new().unwrap();
+
+        // 不存在的分支 → 从当前 HEAD 新建
+        let p1 = home.path().join("wt-new");
+        worktree_add(&r, p1.to_str().unwrap(), "brand-new").unwrap();
+        assert!(p1.join("a.txt").is_file());
+        assert!(r.run_ok(&["show-ref", "--verify", "--quiet", "refs/heads/brand-new"]));
+        assert_eq!(
+            git(t.path(), &["rev-parse", "brand-new"]).trim(),
+            git(t.path(), &["rev-parse", "HEAD"]).trim(),
+            "新分支应从当前 HEAD 起"
+        );
+
+        // 已存在的分支 → 直接检出
+        let p2 = home.path().join("wt-existing");
+        worktree_add(&r, p2.to_str().unwrap(), "existing").unwrap();
+        assert!(p2.join("a.txt").is_file());
+        assert_eq!(git(p2.as_path(), &["rev-parse", "--abbrev-ref", "HEAD"]).trim(), "existing");
+
+        // 分支已被别处检出 → git 原文错误透传
+        let p3 = home.path().join("wt-dup");
+        let err = worktree_add(&r, p3.to_str().unwrap(), "existing").unwrap_err();
+        assert!(err.to_string().contains("already checked out"), "{err}");
+        assert!(!p3.exists());
+
+        // 非法分支名 / 空路径
+        assert!(matches!(
+            worktree_add(&r, p3.to_str().unwrap(), "bad..name"),
+            Err(GitError::CommandFailed(m)) if m.contains("非法分支名")
+        ));
+        assert!(matches!(
+            worktree_add(&r, "  ", "x"),
+            Err(GitError::CommandFailed(m)) if m.contains("路径为空")
+        ));
+    }
+
+    #[test]
+    fn worktree_remove_rejects_dirty_and_current() {
+        let (t, home) = repo_with_worktree();
+        let r = GitRepo::open(t.path()).unwrap();
+        let wt = home.path().join("wt-feat");
+        let wt_s = wt.to_str().unwrap().to_string();
+
+        // 干净工作树：直接移除
+        worktree_remove(&r, &wt_s, false).unwrap();
+        assert!(!wt.exists());
+        assert_eq!(list_worktrees(&r).unwrap().len(), 1);
+        // 移除后分支仍在（worktree remove 不删分支）
+        assert!(r.run_ok(&["show-ref", "--verify", "--quiet", "refs/heads/feat"]));
+
+        // 脏工作树：拒绝，--force 才成功
+        let wt2 = home.path().join("wt-dirty");
+        worktree_add(&r, wt2.to_str().unwrap(), "dirty-branch").unwrap();
+        fs::write(wt2.join("untracked.txt"), "x").unwrap();
+        let err = worktree_remove(&r, wt2.to_str().unwrap(), false).unwrap_err();
+        assert!(err.to_string().contains("modified or untracked"), "{err}");
+        assert!(wt2.exists());
+        worktree_remove(&r, wt2.to_str().unwrap(), true).unwrap();
+        assert!(!wt2.exists());
+
+        // 当前工作树：git 拒绝
+        assert!(worktree_remove(&r, t.path().to_str().unwrap(), true).is_err());
+        assert!(t.path().join("a.txt").is_file());
+    }
+
+    #[test]
+    fn worktree_dirty_files_queries_the_target_worktree() {
+        let (t, home) = repo_with_worktree();
+        let r = GitRepo::open(t.path()).unwrap();
+        let wt = home.path().join("wt-feat");
+
+        // 目标工作树干净
+        assert!(worktree_dirty_files(&r, wt.to_str().unwrap()).unwrap().is_empty());
+
+        // 只在**目标**工作树里造脏文件：当前仓库（主仓）仍是干净的
+        fs::write(wt.join("a.txt"), "changed").unwrap();
+        fs::write(wt.join("new.txt"), "untracked").unwrap();
+        let files = worktree_dirty_files(&r, wt.to_str().unwrap()).unwrap();
+        assert!(files.contains(&"a.txt".to_string()), "{files:?}");
+        assert!(files.contains(&"new.txt".to_string()), "{files:?}");
+        assert!(get_status(&r).unwrap().unstaged.is_empty(), "主仓不受影响");
+
+        // 失效目录：返回空而不是报错（失效条目走 prune）
+        fs::remove_dir_all(&wt).unwrap();
+        assert!(worktree_dirty_files(&r, wt.to_str().unwrap()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn same_path_normalizes_separators_case_and_trailing_slash() {
+        assert!(same_path("C:/repo/wt", "C:\\repo\\wt"));
+        assert!(same_path("C:/repo/wt/", "C:/repo/wt"));
+        if cfg!(windows) {
+            assert!(same_path("C:/Repo/WT", "c:/repo/wt"));
+        }
+        assert!(!same_path("C:/repo/wt", "C:/repo/wt2"));
+        assert!(!same_path("C:/repo/wt", "C:/repo"));
+    }
+
+    #[test]
+    fn git_common_dir_resolves_for_main_and_linked() {
+        let (t, home) = repo_with_worktree();
+        let main = GitRepo::open(t.path()).unwrap();
+        // 主仓：common_dir 就是 .git 本身（`--git-common-dir` 输出相对路径，需相对 root 解析）
+        assert_eq!(main.common_dir, t.path().join(".git"));
+        assert_eq!(main.common_dir, main.gitdir);
+
+        let wt = home.path().join("wt-feat");
+        let linked = GitRepo::open(&wt).unwrap();
+        assert_eq!(linked.common_dir, t.path().join(".git"));
+        assert_eq!(linked.gitdir, t.path().join(".git").join("worktrees").join("wt-feat"));
+        assert_ne!(linked.gitdir, linked.common_dir);
     }
 
     #[test]

@@ -151,9 +151,9 @@ pub async fn open_repo(
     if let Ok(mut active) = state.active.lock() {
         *active = Some(repo.clone());
     }
-    // 换绑监听
+    // 换绑监听：linked worktree 下 root/.git 是**文件**，必须把 gitdir 与公共目录一起交给 watcher
     if let Ok(mut slot) = state.repo_watcher.lock() {
-        *slot = watcher::start(&app, &repo.root).ok();
+        *slot = watcher::start(&app, &repo.root, &repo.gitdir, &repo.common_dir).ok();
     }
     // 更新最近列表
     if let Ok(mut cfg) = state.config.lock() {
@@ -496,6 +496,63 @@ pub async fn undo_commit(state: State<'_, AppState>) -> Result<String, GitError>
     offload_write(state, git::undo_commit).await
 }
 
+// ── git linked worktree（工作树）─────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn list_worktrees(
+    state: State<'_, AppState>,
+) -> Result<Vec<git::WorktreeEntry>, GitError> {
+    offload(state, git::list_worktrees).await
+}
+
+#[tauri::command]
+pub async fn worktree_add(
+    state: State<'_, AppState>,
+    path: String,
+    branch: String,
+) -> Result<(), GitError> {
+    offload_write(state, move |repo| git::worktree_add(repo, &path, &branch)).await
+}
+
+#[tauri::command]
+pub async fn worktree_remove(
+    state: State<'_, AppState>,
+    path: String,
+    force: bool,
+) -> Result<(), GitError> {
+    offload_write(state, move |repo| git::worktree_remove(repo, &path, force)).await
+}
+
+#[tauri::command]
+pub async fn worktree_lock(
+    state: State<'_, AppState>,
+    path: String,
+    reason: Option<String>,
+) -> Result<(), GitError> {
+    offload_write(state, move |repo| {
+        git::worktree_lock(repo, &path, reason.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn worktree_unlock(state: State<'_, AppState>, path: String) -> Result<(), GitError> {
+    offload_write(state, move |repo| git::worktree_unlock(repo, &path)).await
+}
+
+#[tauri::command]
+pub async fn worktree_prune(state: State<'_, AppState>) -> Result<(), GitError> {
+    offload_write(state, git::worktree_prune).await
+}
+
+#[tauri::command]
+pub async fn worktree_dirty_files(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Vec<String>, GitError> {
+    offload(state, move |repo| git::worktree_dirty_files(repo, &path)).await
+}
+
 #[tauri::command]
 pub async fn delete_branch(
     state: State<'_, AppState>,
@@ -595,6 +652,7 @@ mod tests {
         GitRepo {
             root: std::path::PathBuf::from("."),
             gitdir: std::path::PathBuf::from(".git"),
+            common_dir: std::path::PathBuf::from(".git"),
         }
     }
 
