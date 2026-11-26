@@ -26,7 +26,8 @@ Single-context：根 `CONTEXT.md` + `docs/adr/`（按需惰性创建）。See `d
 
 ```bash
 pnpm install        # 用 pnpm，勿用 npm/yarn
-pnpm tauri dev      # 桌面开发运行
+pnpm tauri dev      # 桌面开发运行（默认端口 1422）
+pnpm dev:app        # 同上，但支持 FUMIGIT_DEV_PORT 换端口避开本地多项目冲突
 pnpm build          # 前端构建，含 tsc 类型检查（无独立 typecheck 脚本，也无 ESLint/Prettier）
 pnpm test           # 前端单测（vitest run）：graph / lib / stores 纯函数
 cargo test          # 在 src-tauri/ 下：真实 git + tempfile 构造夹具仓库，不 mock git
@@ -51,5 +52,5 @@ cargo test          # 在 src-tauri/ 下：真实 git + tempfile 构造夹具仓
 ## 已知坑
 
 - 首发平台 Windows，但代码保持平台中立：不写死路径分隔符、不用平台专属 API。
-- Vite 固定端口 1420（strictPort，被占用直接失败）；`src-tauri/**` 已从 Vite watch 排除。
+- Vite 端口默认 1422（strictPort，被占用直接失败），可用 `FUMIGIT_DEV_PORT` 覆盖；换端口须走 `pnpm dev:app`（同时同步 tauri 的 devUrl）。`src-tauri/**` 已从 Vite watch 排除。
 - 前端测试只覆盖纯逻辑（lane/refs/store）；涉及真实 git 行为的验证在 Rust 侧 `cargo test`。
