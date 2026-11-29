@@ -296,6 +296,12 @@ pub async fn list_remotes(state: State<'_, AppState>) -> Result<Vec<String>, Git
     offload(state, git::list_remotes).await
 }
 
+/// 某个远程的 fetch URL（复制 Git 地址用）。读路径：不占写锁、不触发刷新。
+#[tauri::command]
+pub async fn remote_url(state: State<'_, AppState>, remote: String) -> Result<String, GitError> {
+    offload(state, move |repo| git::remote_url(repo, &remote)).await
+}
+
 /// 全量引用（分支 / 标签 / 远程 ref）。与 get_log 的分页无关，侧栏据此展示全部引用。
 #[tauri::command]
 pub async fn list_refs(state: State<'_, AppState>) -> Result<Vec<git::RefEntry>, GitError> {

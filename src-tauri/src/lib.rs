@@ -80,6 +80,7 @@ pub fn run() {
             commands::push_all_remotes,
             commands::delete_remote_branch,
             commands::list_remotes,
+            commands::remote_url,
             commands::list_refs,
             commands::merge_upstream,
             commands::abort_operation,

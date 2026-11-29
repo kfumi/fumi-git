@@ -256,6 +256,8 @@ interface RepoState {
   copyText: (text: string, label: string) => Promise<void>;
   /** 复制提交的完整信息（subject + body，按需拉取详情） */
   copyCommitMessage: (commitId: string) => Promise<void>;
+  /** 读取某个远程的地址并复制（成功后 toast「已复制远程地址（<名>）」） */
+  copyRemoteUrl: (remote: string) => Promise<void>;
   openDialog: (desc: DialogDesc) => void;
   closeDialog: () => void;
   /** 检出到本地分支；脏工作树时先经安全拦截对话框（ui-spec §4） */
@@ -1536,6 +1538,18 @@ export const useRepo = create<RepoState>((set, get) => ({
       await get().copyText(detail.body.trim() || detail.meta.subject, "提交信息");
     } catch (e) {
       get().pushToast("err", await errText(e));
+    }
+  },
+
+  // 纯读 + 剪贴板：不走 runWrite（不占写锁、不触发刷新）。
+  // URL 只进剪贴板，不进 toast / 日志（可能内嵌凭据）。
+  copyRemoteUrl: async (remote) => {
+    try {
+      const url = await ipc.remoteUrl(remote);
+      await get().copyText(url, `远程地址（${remote}）`);
+    } catch (e) {
+      const err = await asGitError(e);
+      get().pushToast("err", `复制远程地址失败：${err.message}`);
     }
   },
 

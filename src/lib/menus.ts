@@ -433,6 +433,74 @@ export function worktreeMenu(t: WorktreeTarget, a: WorktreeMenuActions): MenuIte
   return grouped([open, lock, destroy]);
 }
 
+/** 仓库切换下拉需要的动作 */
+export type RepoMenuActions = {
+  openRepo: (path: string) => void;
+  pickAndOpenRepo: () => void;
+  closeRepo: () => void;
+  /** 读取该远程的地址并复制 */
+  copyRemoteUrl: (remote: string) => void;
+};
+
+/** 仓库切换下拉的目标数据 */
+export interface RepoMenuTarget {
+  /** 最近仓库，顺序即展示顺序（当前仓库也在其中） */
+  recent: { name: string; path: string }[];
+  /** 当前仓库路径：打勾 + 置灰的那一条 */
+  currentPath: string;
+  /** 当前仓库的远程名；空数组 = 无远程（「复制 Git 地址」整项不出现） */
+  remotes: string[];
+}
+
+/** origin 置顶，其余按名称排序：多远程时最常用的地址落在子菜单第一行 */
+function originFirst(remotes: string[]): string[] {
+  const rest = remotes.filter((r) => r !== "origin").sort((a, b) => a.localeCompare(b));
+  return remotes.includes("origin") ? ["origin", ...rest] : rest;
+}
+
+/**
+ * 「复制 Git 地址」条目：0 个远程 → 整项缺席（不留点了没反应的占位项）；
+ * 1 个 → 直点复制，hint 出远程名；多个 → 一级子菜单，每行一个远程。
+ * 菜单是同步纯函数，逐个远程拉 URL 既慢又可能失败，地址在点选后才取，
+ * 因此 hint / title 里都不放 URL。
+ */
+function copyGitUrlItems(remotes: string[], a: RepoMenuActions): MenuItem[] {
+  const sorted = originFirst(remotes);
+  if (sorted.length === 0) return [];
+  if (sorted.length === 1) {
+    const only = sorted[0];
+    return [{ label: "复制 Git 地址", hint: only, onSelect: () => a.copyRemoteUrl(only) }];
+  }
+  return [
+    {
+      label: "复制 Git 地址",
+      submenu: sorted.map((r) => ({ label: r, onSelect: () => a.copyRemoteUrl(r) })),
+    },
+  ];
+}
+
+/**
+ * 仓库切换下拉（工具栏左上角）：最近仓库（当前仓库也列，打勾 + 置灰 + hint「当前仓库」）
+ * → ── → 复制 Git 地址（无远程时整组缺席）→ ── → 打开仓库目录… → ── → 关闭仓库。
+ * 由 grouped() 拼接，空组自动丢弃，不留悬空分隔线。
+ */
+export function repoMenu(t: RepoMenuTarget, a: RepoMenuActions): MenuItem[] {
+  const recent: MenuItem[] = t.recent.map((e) => {
+    const current = e.path === t.currentPath;
+    return {
+      label: e.name,
+      hint: current ? "当前仓库" : e.path,
+      title: e.path,
+      active: current,
+      disabled: current,
+      onSelect: () => a.openRepo(e.path),
+    };
+  });
+  const open: MenuItem[] = [{ label: "打开仓库目录…", onSelect: a.pickAndOpenRepo }];
+  const close: MenuItem[] = [{ label: "关闭仓库", hint: "回到欢迎页", onSelect: a.closeRepo }];
+  return grouped([recent, copyGitUrlItems(t.remotes, a), open, close]);
+}
+
 /** 历史列表「提交」右键菜单 */
 export function commitMenu(t: CommitTarget, a: CommitMenuActions): MenuItem[] {
   // 第一组：提交上挂的每个分支各开一个二级菜单（对齐 IDEA 的「分支 'x'」条目）——

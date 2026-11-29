@@ -2067,6 +2067,30 @@ pub fn list_remotes(repo: &GitRepo) -> GitResult<Vec<String>> {
         .collect())
 }
 
+/// 读取某个远程的 fetch URL（`git remote get-url`），供「复制 Git 地址」。
+/// 复制的是 **git 实际使用的地址**：`url.<base>.insteadOf` 已由 git 展开，
+/// 因此可能不等于 `.git/config` 里的字面量。一个远程配了多个 URL 时只取第一个。
+pub fn remote_url(repo: &GitRepo, remote: &str) -> GitResult<String> {
+    let remote = remote.trim();
+    if remote.is_empty() {
+        return Err(GitError::CommandFailed("远程名为空".into()));
+    }
+    // `--` 防止远程名被当成选项
+    let out = repo
+        .run(&["remote", "get-url", "--", remote])
+        .map_err(|e| match e {
+            GitError::CommandFailed(stderr) if stderr.to_lowercase().contains("no such remote") => {
+                GitError::CommandFailed(format!("远程 {remote} 不存在"))
+            }
+            other => other,
+        })?;
+    let url = out.trim();
+    if url.is_empty() {
+        return Err(GitError::CommandFailed(format!("远程 {remote} 没有配置地址")));
+    }
+    Ok(url.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3244,6 +3268,54 @@ mod tests {
             push_to(&r, "gitee", " "),
             Err(GitError::CommandFailed(_))
         ));
+    }
+
+    #[test]
+    fn remote_url_returns_configured_url() {
+        let (origin, work) = repo_with_origin();
+        let r = GitRepo::open(work.path()).unwrap();
+        assert_eq!(
+            remote_url(&r, "origin").unwrap(),
+            origin.path().to_str().unwrap()
+        );
+    }
+
+    #[test]
+    fn remote_url_handles_each_remote_in_multi_remote_repo() {
+        let (origin, gitee, work) = repo_with_two_remotes();
+        let r = GitRepo::open(work.path()).unwrap();
+        let origin_url = remote_url(&r, "origin").unwrap();
+        let gitee_url = remote_url(&r, "gitee").unwrap();
+        assert_eq!(origin_url, origin.path().to_str().unwrap());
+        assert_eq!(gitee_url, gitee.path().to_str().unwrap());
+        assert_ne!(origin_url, gitee_url);
+    }
+
+    #[test]
+    fn remote_url_rejects_unknown_remote_and_empty_name() {
+        let (_origin, _gitee, work) = repo_with_two_remotes();
+        let r = GitRepo::open(work.path()).unwrap();
+        match remote_url(&r, "github") {
+            Err(GitError::CommandFailed(msg)) => assert!(msg.contains("不存在"), "{msg}"),
+            other => panic!("未知远程应报错，实际：{other:?}"),
+        }
+        match remote_url(&r, "  ") {
+            Err(GitError::CommandFailed(msg)) => assert!(msg.contains("为空"), "{msg}"),
+            other => panic!("空远程名应报错，实际：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn remote_url_expands_instead_of() {
+        let (_origin, _gitee, work) = repo_with_two_remotes();
+        git(work.path(), &["config", "url.https://example.com/.insteadOf", "gh:"]);
+        git(work.path(), &["remote", "set-url", "origin", "gh:org/repo"]);
+        let r = GitRepo::open(work.path()).unwrap();
+        // get-url 展开 insteadOf：复制的是 git 实际使用的地址
+        assert_eq!(
+            remote_url(&r, "origin").unwrap(),
+            "https://example.com/org/repo"
+        );
     }
 
     #[test]

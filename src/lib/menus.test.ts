@@ -6,11 +6,14 @@ import {
   detachedHead,
   commitMenu,
   remoteMenu,
+  repoMenu,
   worktreeMenu,
   type BranchTarget,
   type CommitTarget,
   type MenuActions,
   type RemoteTarget,
+  type RepoMenuActions,
+  type RepoMenuTarget,
   type WorktreeMenuActions,
   type WorktreeTarget,
 } from "./menus";
@@ -510,5 +513,66 @@ describe("分离 HEAD 矩阵（ui-spec §4）", () => {
     expect(itemOf(sub, "检出").disabled).toBeFalsy();
     expect(itemOf(sub, "从此处新建分支…").disabled).toBeFalsy();
     expect(itemOf(items, "复制修订号").disabled).toBeFalsy();
+  });
+});
+
+describe("仓库切换下拉（repoMenu）", () => {
+  const target = (over: Partial<RepoMenuTarget> = {}): RepoMenuTarget => ({
+    recent: [
+      { name: "demo", path: "D:/demo" },
+      { name: "other", path: "D:/other" },
+    ],
+    currentPath: "D:/demo",
+    remotes: ["origin"],
+    ...over,
+  });
+  const actions = (): RepoMenuActions => ({
+    openRepo: vi.fn(),
+    pickAndOpenRepo: vi.fn(),
+    closeRepo: vi.fn(),
+    copyRemoteUrl: vi.fn(),
+  });
+
+  it("无远程：复制项整项缺席，且不留悬空分隔线", () => {
+    const items = repoMenu(target({ remotes: [] }), actions());
+    expect(trace(items)).toEqual(["demo", "other", "──", "打开仓库目录…", "──", "关闭仓库"]);
+  });
+
+  it("单远程：直点复制，hint 出远程名，不展开子菜单", () => {
+    const a = actions();
+    const item = itemOf(repoMenu(target(), a), "复制 Git 地址");
+    expect(item.submenu).toBeUndefined();
+    expect(item.hint).toBe("origin");
+    item.onSelect!();
+    expect(a.copyRemoteUrl).toHaveBeenCalledWith("origin");
+  });
+
+  it("多远程：一级子菜单，origin 置顶，点哪项复制哪项", () => {
+    const a = actions();
+    const item = itemOf(repoMenu(target({ remotes: ["gitee", "origin"] }), a), "复制 Git 地址");
+    expect(item.hint).toBeUndefined();
+    expect(item.submenu!.map((i) => (i as MenuAction).label)).toEqual(["origin", "gitee"]);
+    itemOf(item.submenu!, "gitee").onSelect!();
+    expect(a.copyRemoteUrl).toHaveBeenCalledWith("gitee");
+  });
+
+  it("当前仓库条目仍打勾置灰并带「当前仓库」hint（回归）", () => {
+    const items = repoMenu(target(), actions());
+    expect(itemOf(items, "demo")).toMatchObject({
+      active: true,
+      disabled: true,
+      hint: "当前仓库",
+      title: "D:/demo",
+    });
+    expect(itemOf(items, "other")).toMatchObject({ active: false, hint: "D:/other" });
+  });
+
+  it("打开仓库目录 / 关闭仓库动作透传", () => {
+    const a = actions();
+    const items = repoMenu(target(), a);
+    itemOf(items, "打开仓库目录…").onSelect!();
+    itemOf(items, "关闭仓库").onSelect!();
+    expect(a.pickAndOpenRepo).toHaveBeenCalledTimes(1);
+    expect(a.closeRepo).toHaveBeenCalledTimes(1);
   });
 });

@@ -35,6 +35,7 @@ vi.mock("../lib/ipc", () => {
     pushTo: vi.fn(async () => ""),
     pushAllRemotes: vi.fn(async () => ""),
     listRemotes: vi.fn(async () => ["origin"]),
+    remoteUrl: vi.fn(async () => "https://github.com/kfumi/fumi-git.git"),
     listRefs: vi.fn(async () => []),
     mergeRef: vi.fn(async () => ""),
     abortOperation: vi.fn(async () => {}),
@@ -716,6 +717,56 @@ describe("图谱提交右键：建分支与 reset（票 03）", () => {
     await useRepo.getState().copyCommitMessage("abc123def456");
     vi.unstubAllGlobals();
     expect(writeText).toHaveBeenCalledWith("subject 行\n\n正文段落");
+  });
+
+  describe("复制 Git 地址", () => {
+    it("copyRemoteUrl：取 URL 后复制，toast 带远程名", async () => {
+      useRepo.setState({ toasts: [] });
+      const writeText = vi.fn(async () => {});
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      (ipc.remoteUrl as ReturnType<typeof vi.fn>).mockResolvedValue(
+        "https://github.com/kfumi/fumi-git.git",
+      );
+      await useRepo.getState().copyRemoteUrl("origin");
+      vi.unstubAllGlobals();
+      expect(ipc.remoteUrl).toHaveBeenCalledWith("origin");
+      expect(writeText).toHaveBeenCalledWith("https://github.com/kfumi/fumi-git.git");
+      const toasts = useRepo.getState().toasts;
+      expect(toasts[toasts.length - 1]).toMatchObject({
+        kind: "ok",
+        text: "已复制远程地址（origin）",
+      });
+    });
+
+    it("copyRemoteUrl：读取失败给错误 toast，且不写剪贴板", async () => {
+      useRepo.setState({ toasts: [] });
+      const writeText = vi.fn(async () => {});
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      (ipc.remoteUrl as ReturnType<typeof vi.fn>).mockRejectedValue({
+        kind: "CommandFailed",
+        message: "远程 nope 不存在",
+      });
+      await useRepo.getState().copyRemoteUrl("nope");
+      vi.unstubAllGlobals();
+      expect(writeText).not.toHaveBeenCalled();
+      const toasts = useRepo.getState().toasts;
+      expect(toasts[toasts.length - 1]).toMatchObject({ kind: "err" });
+      expect(toasts[toasts.length - 1].text).toContain("复制远程地址失败");
+      expect(toasts[toasts.length - 1].text).toContain("远程 nope 不存在");
+    });
+
+    it("copyRemoteUrl：剪贴板不可用时沿用 copyText 的错误提示", async () => {
+      useRepo.setState({ toasts: [] });
+      vi.stubGlobal("navigator", {});
+      (ipc.remoteUrl as ReturnType<typeof vi.fn>).mockResolvedValue("git@example.com:o/r.git");
+      await useRepo.getState().copyRemoteUrl("origin");
+      vi.unstubAllGlobals();
+      const toasts = useRepo.getState().toasts;
+      expect(toasts[toasts.length - 1]).toMatchObject({
+        kind: "err",
+        text: "复制远程地址（origin）失败：剪贴板不可用",
+      });
+    });
   });
 
   it("resetBranchTo：先弹模式选择；硬重置遇脏树再拦截", async () => {

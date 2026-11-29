@@ -24,6 +24,7 @@ import {
   detachedHead,
   branchMenu as branchRowMenu,
   remoteMenu as remoteRowMenu,
+  repoMenu as buildRepoMenu,
 } from "../lib/menus";
 import { useRepo } from "../stores/repo";
 import { useTheme } from "../theme";
@@ -59,6 +60,7 @@ export function Toolbar() {
   const renameBranchFlow = useRepo((s) => s.renameBranchFlow);
   const mergeBranchFlow = useRepo((s) => s.mergeBranchFlow);
   const copyText = useRepo((s) => s.copyText);
+  const copyRemoteUrl = useRepo((s) => s.copyRemoteUrl);
   const checkoutRemote = useRepo((s) => s.checkoutRemote);
   const pushToRemote = useRepo((s) => s.pushToRemote);
   const fetchRemoteFlow = useRepo((s) => s.fetchRemoteFlow);
@@ -94,27 +96,22 @@ export function Toolbar() {
     setBusy(null);
   };
 
-  // 仓库切换菜单：最近仓库（当前仓库打勾置灰，与分支下拉同构；不跳过它，
-  // 否则 N 个仓库只显示 N-1 条，容易被误读成「上限」）→ 打开新目录 → 关闭回欢迎页
-  const repoMenuItems = (): MenuItem[] => {
-    const items: MenuItem[] = [];
-    for (const e of config?.recent_repos ?? []) {
-      const current = e.path === meta.path;
-      items.push({
-        label: e.name,
-        hint: current ? "当前仓库" : e.path,
-        title: e.path,
-        active: current,
-        disabled: current,
-        onSelect: () => void openRepo(e.path),
-      });
-    }
-    if (items.length > 0) items.push({ kind: "separator" });
-    items.push({ label: "打开仓库目录…", onSelect: () => void pickAndOpenRepo() });
-    items.push({ kind: "separator" });
-    items.push({ label: "关闭仓库", hint: "回到欢迎页", onSelect: closeRepo });
-    return items;
-  };
+  // 仓库切换菜单：最近仓库（当前仓库打勾置灰）→ 复制 Git 地址（无远程时整项缺席）
+  // → 打开新目录 → 关闭回欢迎页；条目、分组与禁用规则单点定义在 lib/menus.ts
+  const repoMenuItems = (): MenuItem[] =>
+    buildRepoMenu(
+      {
+        recent: config?.recent_repos ?? [],
+        currentPath: meta.path,
+        remotes,
+      },
+      {
+        openRepo: (path) => void openRepo(path),
+        pickAndOpenRepo: () => void pickAndOpenRepo(),
+        closeRepo,
+        copyRemoteUrl: (remote) => void copyRemoteUrl(remote),
+      },
+    );
 
   // 推送去向菜单：当前上游置顶 + 其余远程 + 全部远程
   const pushMenuItems = (): MenuItem[] => {
