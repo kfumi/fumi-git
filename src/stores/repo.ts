@@ -1007,22 +1007,60 @@ export const useRepo = create<RepoState>((set, get) => ({
   },
 
   deleteRemoteBranchFlow: async (remote, branch) => {
+    // 反向勾选（2026-12-01）：远程分支删掉后，本地同名分支会失去上游变成孤儿。
+    // 破坏性主操作仍是「删远程」（对协作者公开且难恢复），本地删除只作默认不勾的附加项。
+    // 当前检出的分支不能删；有未合入提交的本地分支也不给勾选（不静默丢弃提交）。
+    const current = get().summary?.branch ?? get().meta?.branch ?? "";
+    const local = get().refs.find((r) => r.kind === "branch" && r.name === branch) ?? null;
+    const deletableLocal = local && branch !== current ? local : null;
+    let localUnmerged = 0;
+    if (deletableLocal) {
+      try {
+        localUnmerged = await ipc.branchUnmergedCount(branch);
+      } catch {
+        // 计数拿不到时按「不可删」处理：宁可少给一个选项，也不把未合入提交静默删掉
+        localUnmerged = 1;
+      }
+    }
+    const alsoLocal = Boolean(deletableLocal) && localUnmerged === 0;
+    const removeBoth = async (withLocal: boolean) => {
+      await ipc.deleteRemoteBranch(remote, branch);
+      if (!withLocal) return;
+      try {
+        await ipc.deleteBranch(branch, false);
+      } catch (e) {
+        // 远程已经删掉了，错误信息必须说清「部分完成」，不能只说本地失败
+        const err: GitError = {
+          kind: "CommandFailed",
+          message: `远程分支 ${remote}/${branch} 已删除，但本地分支 ${branch} 删除失败：${(await asGitError(e)).message}`,
+        };
+        throw err;
+      }
+      return `已删除远程分支 ${remote}/${branch} 与本地分支 ${branch}`;
+    };
     get().openDialog({
       title: `删除远程分支 ${remote}/${branch}`,
-      message: "远程分支会被删除，且无法从本地恢复；其他协作者下次抓取时也会看到它消失。",
+      message:
+        "远程分支会被删除，且无法从本地恢复；其他协作者下次抓取时也会看到它消失。" +
+        (alsoLocal
+          ? `本地同名分支 ${branch} 已全部合入，可勾选一并删除。`
+          : !local
+            ? ""
+            : branch === current
+              ? `当前检出的分支 ${branch} 不会被删除。`
+              : `本地同名分支 ${branch} 有 ${localUnmerged} 个提交未合入，将保留。`),
+      checkbox: alsoLocal ? { label: `同时删除本地分支 ${branch}` } : undefined,
       actions: [
         {
           label: "删除远程分支",
           kind: "danger",
-          run: () => {
+          run: (_input, alsoDeleteLocal) => {
             void runWrite(
               set,
               get,
               `删除 ${remote}/${branch}…`,
               `已删除远程分支 ${remote}/${branch}`,
-              async () => {
-                await ipc.deleteRemoteBranch(remote, branch);
-              },
+              () => removeBoth(alsoDeleteLocal && alsoLocal),
             );
           },
         },

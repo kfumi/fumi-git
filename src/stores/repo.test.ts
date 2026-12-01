@@ -1719,6 +1719,91 @@ describe("右键菜单对齐批次 03-09（打桩 IPC）", () => {
     expect(lastToast().text).toContain("remote ref does not exist");
   });
 
+  it("03 deleteRemoteBranchFlow：本地同名分支已合入时提供「同时删除本地分支」，先删远程再删本地", async () => {
+    withRepo();
+    useRepo.setState({
+      refs: [
+        { name: "main", kind: "branch", tip: "abc1234", time: 0, upstream: "origin/main" },
+        { name: "feat/login", kind: "branch", tip: "abc1234", time: 0, upstream: "origin/feat/login" },
+        { name: "origin/feat/login", kind: "remote", tip: "abc1234", time: 0, upstream: null },
+      ],
+    });
+    logOk();
+    status();
+    (ipc.deleteRemoteBranch as ReturnType<typeof vi.fn>).mockResolvedValue("");
+    (ipc.branchUnmergedCount as ReturnType<typeof vi.fn>).mockResolvedValue(0);
+
+    await useRepo.getState().deleteRemoteBranchFlow("origin", "feat/login");
+    const d = useRepo.getState().dialog!;
+    expect(d.checkbox?.label).toBe("同时删除本地分支 feat/login");
+    d.actions[0].run("", true);
+    await vi.waitFor(() => expect(ipc.deleteBranch).toHaveBeenCalledWith("feat/login", false));
+    expect(ipc.deleteRemoteBranch).toHaveBeenCalledWith("origin", "feat/login");
+    expect(
+      (ipc.deleteRemoteBranch as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0],
+    ).toBeLessThan((ipc.deleteBranch as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]);
+    await vi.waitFor(() => expect(useRepo.getState().writeBusy).toBe(false));
+    expect(lastToast()).toMatchObject({
+      kind: "ok",
+      text: "已删除远程分支 origin/feat/login 与本地分支 feat/login",
+    });
+  });
+
+  it("03 deleteRemoteBranchFlow：本地是当前分支或未合入时不给勾选，且不删本地", async () => {
+    withRepo();
+    logOk();
+    status();
+    // 当前分支 main 同名 → 不可删
+    await useRepo.getState().deleteRemoteBranchFlow("origin", "main");
+    let d = useRepo.getState().dialog!;
+    expect(d.checkbox).toBeUndefined();
+    expect(d.message).toContain("当前检出的分支 main 不会被删除");
+    expect(ipc.branchUnmergedCount).not.toHaveBeenCalled();
+
+    // 非当前分支但有未合入提交 → 不可删
+    useRepo.setState({
+      refs: [
+        { name: "main", kind: "branch", tip: "abc1234", time: 0, upstream: "origin/main" },
+        { name: "feat", kind: "branch", tip: "abc1234", time: 0, upstream: "origin/feat" },
+      ],
+    });
+    (ipc.branchUnmergedCount as ReturnType<typeof vi.fn>).mockResolvedValue(2);
+    await useRepo.getState().deleteRemoteBranchFlow("origin", "feat");
+    d = useRepo.getState().dialog!;
+    expect(d.checkbox).toBeUndefined();
+    expect(d.message).toContain("有 2 个提交未合入，将保留");
+    d.actions[0].run("", false);
+    await vi.waitFor(() => expect(ipc.deleteRemoteBranch).toHaveBeenCalledWith("origin", "feat"));
+    await vi.waitFor(() => expect(useRepo.getState().writeBusy).toBe(false));
+    expect(ipc.deleteBranch).not.toHaveBeenCalled();
+  });
+
+  it("03 deleteRemoteBranchFlow：本地删除失败时提示远程已删（部分完成）", async () => {
+    withRepo();
+    useRepo.setState({
+      refs: [
+        { name: "main", kind: "branch", tip: "abc1234", time: 0, upstream: "origin/main" },
+        { name: "feat", kind: "branch", tip: "abc1234", time: 0, upstream: "origin/feat" },
+      ],
+    });
+    logOk();
+    status();
+    (ipc.deleteRemoteBranch as ReturnType<typeof vi.fn>).mockResolvedValue("");
+    (ipc.branchUnmergedCount as ReturnType<typeof vi.fn>).mockResolvedValue(0);
+    (ipc.deleteBranch as ReturnType<typeof vi.fn>).mockRejectedValueOnce({
+      kind: "CommandFailed",
+      message: "分支 feat 未完全合入",
+    });
+
+    await useRepo.getState().deleteRemoteBranchFlow("origin", "feat");
+    useRepo.getState().dialog!.actions[0].run("", true);
+    await vi.waitFor(() => expect(useRepo.getState().writeBusy).toBe(false));
+    const last = lastToast();
+    expect(last.kind).toBe("err");
+    expect(last.text).toContain("远程分支 origin/feat 已删除");
+    expect(last.text).toContain("未完全合入");
+  });
+
   it("04 setUpstreamFlow：非法远程分支即时拦截；合法值调 setUpstream", async () => {
     withRepo({ upstream: null });
     logOk();
