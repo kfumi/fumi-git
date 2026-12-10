@@ -12,3 +12,6 @@ src-tauri/gen/schemas/
 .idea/
 .DS_Store
 Thumbs.db
+
+# custom
+.zcode/
