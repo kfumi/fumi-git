@@ -59,6 +59,15 @@ pub struct GitOutput {
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn spawn_git(dir: Option<&Path>, args: &[&str], stdin: Option<&str>) -> GitResult<GitOutput> {
+    spawn_git_env(dir, args, stdin, &[])
+}
+
+fn spawn_git_env(
+    dir: Option<&Path>,
+    args: &[&str],
+    stdin: Option<&str>,
+    envs: &[(&str, &str)],
+) -> GitResult<GitOutput> {
     use std::io::Write;
     let mut cmd = Command::new("git");
     if let Some(d) = dir {
@@ -71,6 +80,9 @@ fn spawn_git(dir: Option<&Path>, args: &[&str], stdin: Option<&str>) -> GitResul
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("GIT_OPTIONAL_LOCKS", "0");
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -318,6 +330,12 @@ pub struct LogFilter {
     /// 时间范围白名单：day / week / month；None = 全部时间
     #[serde(default)]
     pub since: Option<String>,
+    /// 全量提交信息搜索（下推 git log --grep --fixed-strings -i）
+    #[serde(default)]
+    pub grep: Option<String>,
+    /// 代码变更内容搜索（Pickaxe：下推 git log -S <str>）
+    #[serde(default)]
+    pub pickaxe: Option<String>,
 }
 
 impl LogFilter {
@@ -331,6 +349,14 @@ impl LogFilter {
 
     fn since(&self) -> Option<&str> {
         self.since.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    fn grep(&self) -> Option<&str> {
+        self.grep.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    fn pickaxe(&self) -> Option<&str> {
+        self.pickaxe.as_deref().map(str::trim).filter(|s| !s.is_empty())
     }
 }
 
@@ -379,6 +405,14 @@ pub fn get_log_filtered(
     if let Some(a) = filter.author() {
         args.push("--fixed-strings".to_string());
         args.push(format!("--author={a}"));
+    }
+    if let Some(g) = filter.grep() {
+        args.push("--fixed-strings".to_string());
+        args.push("--regexp-ignore-case".to_string());
+        args.push(format!("--grep={g}"));
+    }
+    if let Some(s) = filter.pickaxe() {
+        args.push(format!("-S{s}"));
     }
     if let Some(r) = filter.since() {
         args.push(format!("--since={}", since_spec(r)?));
@@ -689,7 +723,16 @@ fn commit_meta(repo: &GitRepo, hash: &str) -> GitResult<CommitEntry> {
         .ok_or_else(|| GitError::CommandFailed("提交不存在".into()))
 }
 
+#[cfg(test)]
 pub fn get_commit_detail(repo: &GitRepo, hash: &str) -> GitResult<CommitDetail> {
+    get_commit_detail_opts(repo, hash, false)
+}
+
+pub fn get_commit_detail_opts(
+    repo: &GitRepo,
+    hash: &str,
+    ignore_whitespace: bool,
+) -> GitResult<CommitDetail> {
     let safe = hash.trim();
     if safe.is_empty() || !safe.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(GitError::CommandFailed("非法提交哈希".into()));
@@ -703,6 +746,9 @@ pub fn get_commit_detail(repo: &GitRepo, hash: &str) -> GitResult<CommitDetail> 
     let mut args: Vec<&str> = vec!["show", "--format=", "--raw", "--numstat", "-M"];
     if !is_merge {
         args.push("--patch");
+        if ignore_whitespace {
+            args.push("-w");
+        }
     }
     args.push(safe);
     let raw = repo.run(&args)?;
@@ -734,13 +780,28 @@ pub struct CompareResult {
 
 /// 比较任意两个提交（不限于 HEAD）。两端接受十六进制提交 id；`HEAD` / `@` 按调用瞬间的 HEAD 解析
 /// （右栏「与 HEAD 比较」的 base 就是字面量 `HEAD`，这样基准永远是当前 HEAD 而不是某个旧 id）。
+#[cfg(test)]
 pub fn get_compare(repo: &GitRepo, base: &str, head: &str) -> GitResult<CompareResult> {
+    get_compare_opts(repo, base, head, false)
+}
+
+pub fn get_compare_opts(
+    repo: &GitRepo,
+    base: &str,
+    head: &str,
+    ignore_whitespace: bool,
+) -> GitResult<CompareResult> {
     let base = resolve_compare_ref(repo, base)?;
     let head = resolve_compare_ref(repo, head)?;
     let range = format!("{base}..{head}");
     // 统计 + 权威 status + patch 一次拿全（`diff` 与 `show` 段序一致：raw → numstat → patch；
     // 无差异时整段输出为空 → patch: None，与改造前同形）
-    let raw = repo.run(&["diff", "--raw", "--numstat", "--patch", &range])?;
+    let mut args = vec!["diff", "--raw", "--numstat", "--patch"];
+    if ignore_whitespace {
+        args.push("-w");
+    }
+    args.push(&range);
+    let raw = repo.run(&args)?;
     let (files, patch) = parse_show_raw_numstat_patch(&raw);
     Ok(CompareResult {
         base: commit_meta(repo, &base)?,
@@ -924,15 +985,35 @@ pub fn get_status(repo: &GitRepo) -> GitResult<RepoStatus> {
 
 /// 工作区文件 diff：staged=true 读已暂存改动（`diff --cached`），否则未暂存（`diff`）。
 /// 只取单个文件的 patch 文本，供右栏 diff 面板直接渲染。
+#[cfg(test)]
 pub fn worktree_diff(repo: &GitRepo, staged: bool, path: &str) -> GitResult<String> {
+    worktree_diff_opts(repo, staged, path, false)
+}
+
+pub fn worktree_diff_opts(
+    repo: &GitRepo,
+    staged: bool,
+    path: &str,
+    ignore_whitespace: bool,
+) -> GitResult<String> {
     let safe = path.trim();
     if safe.is_empty() {
         return Err(GitError::CommandFailed("文件路径为空".into()));
     }
     if staged {
-        return repo.run(&["diff", "--cached", "--", safe]);
+        let mut args = vec!["diff", "--cached"];
+        if ignore_whitespace {
+            args.push("-w");
+        }
+        args.extend(["--", safe]);
+        return repo.run(&args);
     }
-    let patch = repo.run(&["diff", "--", safe])?;
+    let mut args = vec!["diff"];
+    if ignore_whitespace {
+        args.push("-w");
+    }
+    args.extend(["--", safe]);
+    let patch = repo.run(&args)?;
     if !patch.is_empty() {
         return Ok(patch);
     }
@@ -961,6 +1042,456 @@ pub fn worktree_diff(repo: &GitRepo, staged: bool, path: &str) -> GitResult<Stri
         return Err(GitError::CommandFailed(out.stderr.trim().to_string()));
     }
     Ok(out.stdout)
+}
+
+/// 应用单个 patch（供 Hunk / 行级暂存、取消暂存、丢弃使用）。
+/// - `cached = true, reverse = false`：暂存（`git apply --cached`）
+/// - `cached = true, reverse = true`：取消暂存（`git apply --cached --reverse`）
+/// - `cached = false, reverse = true`：丢弃工作区改动（`git apply --reverse`）
+pub fn apply_patch(repo: &GitRepo, patch: &str, cached: bool, reverse: bool) -> GitResult<()> {
+    if patch.trim().is_empty() {
+        return Err(GitError::CommandFailed("patch 内容为空".into()));
+    }
+    let mut args = vec!["apply", "--whitespace=nowarn"];
+    if cached {
+        args.push("--cached");
+    }
+    if reverse {
+        args.push("--reverse");
+    }
+    args.push("-");
+    repo.run_with_stdin(&args, patch)?;
+    Ok(())
+}
+
+/// 将若干忽略规则追加到仓库根 `.gitignore`（自动去重，保留已有换行风格）。
+pub fn add_to_gitignore(repo: &GitRepo, patterns: &[String]) -> GitResult<()> {
+    let cleaned: Vec<String> = patterns
+        .iter()
+        .map(|p| p.trim().replace('\\', "/"))
+        .filter(|p| !p.is_empty())
+        .collect();
+    if cleaned.is_empty() {
+        return Err(GitError::CommandFailed("忽略规则为空".into()));
+    }
+    let path = repo.root.join(".gitignore");
+    let existing = if path.exists() {
+        std::fs::read_to_string(&path)
+            .map_err(|e| GitError::Io(format!("读取 .gitignore 失败：{e}")))?
+    } else {
+        String::new()
+    };
+    let eol = if existing.contains("\r\n") { "\r\n" } else { "\n" };
+    let existing_lines: std::collections::HashSet<&str> =
+        existing.lines().map(|l| l.trim()).collect();
+
+    let mut to_add: Vec<String> = Vec::new();
+    let mut seen_new: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for p in cleaned {
+        if !existing_lines.contains(p.as_str()) && seen_new.insert(p.clone()) {
+            to_add.push(p);
+        }
+    }
+    if to_add.is_empty() {
+        return Ok(());
+    }
+    let mut out = existing;
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push_str(eol);
+    }
+    for p in to_add {
+        out.push_str(&p);
+        out.push_str(eol);
+    }
+    std::fs::write(&path, out).map_err(|e| GitError::Io(format!("写入 .gitignore 失败：{e}")))?;
+    Ok(())
+}
+
+/// 从远程 URL 克隆仓库到本地目标路径（不需要当前已打开仓库）。
+pub fn clone_repo(url: &str, dest: &Path) -> GitResult<PathBuf> {
+    let safe_url = url.trim();
+    if safe_url.is_empty() {
+        return Err(GitError::CommandFailed("仓库地址不能为空".into()));
+    }
+    if safe_url.starts_with('-') {
+        return Err(GitError::CommandFailed("仓库地址不能以 - 开头".into()));
+    }
+    let dest_str = dest.to_string_lossy();
+    if dest_str.trim().is_empty() {
+        return Err(GitError::CommandFailed("目标路径不能为空".into()));
+    }
+    if dest.exists() {
+        let non_empty = std::fs::read_dir(dest)
+            .map(|mut it| it.next().is_some())
+            .unwrap_or(true);
+        if non_empty {
+            return Err(GitError::CommandFailed(format!(
+                "目标目录已存在且非空：{}",
+                dest.display()
+            )));
+        }
+    }
+    let out = spawn_git(None, &["clone", "--", safe_url, dest_str.as_ref()], None)?;
+    if !out.success {
+        return Err(GitError::CommandFailed(out.stderr.trim().to_string()));
+    }
+    Ok(dest.to_path_buf())
+}
+
+/// 将指定本地目录初始化为 Git 仓库（`git init`）。
+pub fn init_repo(dir: &Path) -> GitResult<()> {
+    if !dir.is_dir() {
+        return Err(GitError::Io(format!("目录不存在：{}", dir.display())));
+    }
+    let out = spawn_git(Some(dir), &["init"], None)?;
+    if !out.success {
+        return Err(GitError::CommandFailed(out.stderr.trim().to_string()));
+    }
+    Ok(())
+}
+
+// ── 图谱与历史进阶：Hash 直达 / 文件历史 / 交互式变基 / Reflog ────────────────
+
+/// 将用户输入的前缀哈希 / 引用解析为完整提交哈希（供搜索框按 Hash 直达）。
+pub fn resolve_commit_hash(repo: &GitRepo, rev: &str) -> GitResult<String> {
+    let safe = rev.trim();
+    if safe.is_empty() || safe.starts_with('-') {
+        return Err(GitError::CommandFailed("请输入有效的提交哈希".into()));
+    }
+    let spec = format!("{safe}^{{commit}}");
+    let out = spawn_git(Some(&repo.root), &["rev-parse", "--verify", "--quiet", &spec], None)?;
+    if !out.success {
+        return Err(GitError::CommandFailed(format!("找不到提交：{safe}")));
+    }
+    Ok(out.stdout.trim().to_string())
+}
+
+/// 单文件历史条目：提交元信息 + 该提交中此文件的路径（跨重命名跟踪）。
+#[derive(Debug, Clone, Serialize)]
+pub struct FileHistoryEntry {
+    pub commit: CommitEntry,
+    pub path: String,
+}
+
+/// 获取单个文件的演进历史（`git log --follow -- <path>`）。
+pub fn get_file_history(
+    repo: &GitRepo,
+    path: &str,
+    limit: usize,
+) -> GitResult<Vec<FileHistoryEntry>> {
+    let safe = path.trim();
+    if safe.is_empty() {
+        return Err(GitError::CommandFailed("文件路径为空".into()));
+    }
+    let count = limit.clamp(1, 500).to_string();
+    // 用 0x1d（Group Separator，区别于 LOG_FORMAT 内部使用的 0x1e/0x1f）标记每条提交开头，
+    // 随后 --name-only 输出该提交里文件的实际路径（含重命名前路径）
+    let fmt = format!("--format=%x1d{LOG_FORMAT}");
+    let raw = repo.run(&[
+        "log",
+        "--follow",
+        &format!("--max-count={count}"),
+        &fmt,
+        "--name-only",
+        "--",
+        safe,
+    ])?;
+    let mut entries = Vec::new();
+    for block in raw.split('\x1d') {
+        let block = block.trim();
+        if block.is_empty() {
+            continue;
+        }
+        let mut lines = block.lines();
+        let Some(header) = lines.next() else {
+            continue;
+        };
+        let parsed = parse_log_output(header);
+        let Some(commit) = parsed.into_iter().next() else {
+            continue;
+        };
+        let file_at_commit = lines
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or(safe)
+            .to_string();
+        entries.push(FileHistoryEntry {
+            commit,
+            path: file_at_commit,
+        });
+    }
+    Ok(entries)
+}
+
+/// 获取某次提交中单个文件的 diff patch（供文件历史弹窗按提交查看变更）。
+pub fn get_file_commit_diff(
+    repo: &GitRepo,
+    hash: &str,
+    path: &str,
+    ignore_whitespace: bool,
+) -> GitResult<String> {
+    let safe_hash = hash.trim();
+    if safe_hash.is_empty() || !safe_hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(GitError::CommandFailed("非法提交哈希".into()));
+    }
+    let safe_path = path.trim();
+    if safe_path.is_empty() {
+        return Err(GitError::CommandFailed("文件路径为空".into()));
+    }
+    let mut args = vec!["show", "--format=", "--patch", "-M"];
+    if ignore_whitespace {
+        args.push("-w");
+    }
+    args.extend([safe_hash, "--", safe_path]);
+    repo.run(&args)
+}
+
+/// 交互式变基待重放提交（按从旧到新排列，含完整提交信息供 reword/squash 预填）。
+#[derive(Debug, Clone, Serialize)]
+pub struct RebaseCommit {
+    pub id: String,
+    pub short_id: String,
+    pub subject: String,
+    pub message: String,
+    pub author_name: String,
+    pub time: i64,
+}
+
+/// 列出 `<onto>..HEAD` 中待交互式变基的线性提交（按 `--reverse` 从旧到新）。
+pub fn get_rebase_commits(repo: &GitRepo, onto: &str) -> GitResult<Vec<RebaseCommit>> {
+    let safe = onto.trim();
+    if safe.is_empty() || !safe.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(GitError::CommandFailed("非法基底提交哈希".into()));
+    }
+    let range = format!("{safe}..HEAD");
+    // 确认 onto 是 HEAD 的祖先
+    if !repo.run_ok(&["merge-base", "--is-ancestor", safe, "HEAD"]) {
+        return Err(GitError::CommandFailed(
+            "所选提交不是当前 HEAD 的祖先，无法在此之上交互式变基".into(),
+        ));
+    }
+    // 范围内有合并提交时拒绝（避免线性重放破坏合并拓扑）
+    let merges = repo.run(&["rev-list", "--merges", &range])?;
+    if !merges.trim().is_empty() {
+        return Err(GitError::CommandFailed(
+            "所选范围内包含合并提交，暂不支持交互式变基".into(),
+        ));
+    }
+    let raw = repo.run(&[
+        "log",
+        "--reverse",
+        "--format=%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%B%x1e",
+        &range,
+    ])?;
+    let mut out = Vec::new();
+    for rec in raw.split('\x1e') {
+        let rec = rec.trim_matches(|c| c == '\n' || c == '\r');
+        if rec.is_empty() {
+            continue;
+        }
+        let mut parts = rec.splitn(6, '\x1f');
+        let (Some(id), Some(short_id), Some(author_name), Some(time_s), Some(subject), Some(msg)) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            continue;
+        };
+        out.push(RebaseCommit {
+            id: id.to_string(),
+            short_id: short_id.to_string(),
+            author_name: author_name.to_string(),
+            time: time_s.parse().unwrap_or(0),
+            subject: subject.to_string(),
+            message: msg.trim_end().to_string(),
+        });
+    }
+    if out.is_empty() {
+        return Err(GitError::CommandFailed("当前 HEAD 与所选提交之间没有可重放的提交".into()));
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RebaseTodoItem {
+    pub id: String,
+    /// pick | reword | squash | fixup | drop
+    pub action: String,
+    pub message: Option<String>,
+}
+
+/// 将路径转为 POSIX 正斜杠格式（供 Git 内置 sh 的 GIT_SEQUENCE_EDITOR / exec 使用）。
+fn to_sh_path(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    s.strip_prefix("//?/").unwrap_or(&s).to_string()
+}
+
+/// 执行非交互式的「交互式变基」：支持 pick / reword / squash / fixup / drop 与重排顺序。
+///
+/// 通过将 todo 写入 `.git/fumigit-rebase/todo`，以 `GIT_SEQUENCE_EDITOR="cp <todo>"`
+/// 注入原生 `git rebase -i <onto>`；需要改写提交信息的 reword / squash 通过
+/// `exec git commit --amend --allow-empty -F "<msg-file>"` 完成，永不阻塞等待外部编辑器，
+/// 遇到冲突时自然进入 FumiGit 既有冲突解决流（`continue_operation` / `abort_operation`）。
+pub fn interactive_rebase(
+    repo: &GitRepo,
+    onto: &str,
+    items: &[RebaseTodoItem],
+) -> GitResult<String> {
+    let safe_onto = onto.trim();
+    if safe_onto.is_empty() || !safe_onto.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(GitError::CommandFailed("非法基底提交哈希".into()));
+    }
+    if items.is_empty() {
+        return Err(GitError::CommandFailed("变基任务列表为空".into()));
+    }
+
+    // 校验首个非 drop 项不得是 squash / fixup
+    let mut seen_kept = false;
+    for item in items {
+        let id = item.id.trim();
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(GitError::CommandFailed(format!("非法提交哈希：{id}")));
+        }
+        match item.action.as_str() {
+            "pick" | "reword" => seen_kept = true,
+            "drop" => {}
+            "squash" | "fixup" => {
+                if !seen_kept {
+                    return Err(GitError::CommandFailed(
+                        "第一条保留的提交不能设为合并（squash / fixup）".into(),
+                    ));
+                }
+            }
+            other => {
+                return Err(GitError::CommandFailed(format!("不支持的变基动作：{other}")));
+            }
+        }
+    }
+
+    let work_dir = repo.gitdir.join("fumigit-rebase");
+    let _ = std::fs::remove_dir_all(&work_dir);
+    std::fs::create_dir_all(&work_dir)
+        .map_err(|e| GitError::Io(format!("创建变基临时目录失败：{e}")))?;
+
+    let mut todo_lines = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        let id = item.id.trim();
+        match item.action.as_str() {
+            "pick" => todo_lines.push(format!("pick {id}")),
+            "drop" => todo_lines.push(format!("drop {id}")),
+            "fixup" => todo_lines.push(format!("fixup {id}")),
+            "reword" => {
+                let msg = item.message.as_deref().unwrap_or("").trim();
+                if msg.is_empty() {
+                    return Err(GitError::CommandFailed("改写（reword）的提交信息不能为空".into()));
+                }
+                let msg_path = work_dir.join(format!("msg-{idx}.txt"));
+                std::fs::write(&msg_path, msg)
+                    .map_err(|e| GitError::Io(format!("写入提交信息失败：{e}")))?;
+                let sh_msg = to_sh_path(&msg_path).replace('\'', "'\\''");
+                todo_lines.push(format!("pick {id}"));
+                todo_lines.push(format!(
+                    "exec git commit --amend --allow-empty -F '{sh_msg}'"
+                ));
+            }
+            "squash" => {
+                let msg = item.message.as_deref().unwrap_or("").trim();
+                if msg.is_empty() {
+                    return Err(GitError::CommandFailed("合并（squash）的提交信息不能为空".into()));
+                }
+                let msg_path = work_dir.join(format!("msg-{idx}.txt"));
+                std::fs::write(&msg_path, msg)
+                    .map_err(|e| GitError::Io(format!("写入提交信息失败：{e}")))?;
+                let sh_msg = to_sh_path(&msg_path).replace('\'', "'\\''");
+                todo_lines.push(format!("fixup {id}"));
+                todo_lines.push(format!(
+                    "exec git commit --amend --allow-empty -F '{sh_msg}'"
+                ));
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    let todo_path = work_dir.join("todo");
+    std::fs::write(&todo_path, todo_lines.join("\n") + "\n")
+        .map_err(|e| GitError::Io(format!("写入变基指令失败：{e}")))?;
+
+    let sh_todo = to_sh_path(&todo_path).replace('\'', "'\\''");
+    let seq_editor = format!("cp '{sh_todo}'");
+    let out = spawn_git_env(
+        Some(&repo.root),
+        &["rebase", "-i", safe_onto],
+        None,
+        &[("GIT_SEQUENCE_EDITOR", &seq_editor), ("GIT_EDITOR", "true")],
+    )?;
+
+    if out.success {
+        let _ = std::fs::remove_dir_all(&work_dir);
+        return Ok("交互式变基已完成".into());
+    }
+    // 遇到冲突：保留 work_dir（以便 --continue 时后续 exec 仍可读 msg-*.txt）
+    if read_operation(repo) == Some(Operation::Rebase) {
+        return Ok("交互式变基遇到冲突，请解决冲突后继续或中止".into());
+    }
+    let _ = std::fs::remove_dir_all(&work_dir);
+    Err(GitError::CommandFailed(out.stderr.trim().to_string()))
+}
+
+/// Reflog 条目（`git reflog show`）：指针移动历史，供「后悔药」找回误删分支或误 reset。
+#[derive(Debug, Clone, Serialize)]
+pub struct ReflogEntry {
+    pub id: String,
+    pub short_id: String,
+    /// 例如 `HEAD@{0}`、`HEAD@{1}`
+    pub selector: String,
+    /// 操作描述（如 `reset: moving to ...`、`commit: ...`）
+    pub action: String,
+    /// 提交/操作时间戳（unix 秒）
+    pub time: i64,
+}
+
+/// 读取 HEAD 的 reflog 记录（空仓库或尚无 reflog 时返回空列表）。
+pub fn get_reflog(repo: &GitRepo, limit: usize) -> GitResult<Vec<ReflogEntry>> {
+    let count = limit.clamp(1, 500).to_string();
+    let out = spawn_git(
+        Some(&repo.root),
+        &[
+            "reflog",
+            "show",
+            "--format=%H%x1f%h%x1f%gd%x1f%gs%x1f%ct",
+            "-n",
+            &count,
+        ],
+        None,
+    )?;
+    if !out.success {
+        // 空仓库无 HEAD 时 reflog 返回非零，视为空列表
+        return Ok(Vec::new());
+    }
+    let mut entries = Vec::new();
+    for line in out.stdout.lines() {
+        let mut parts = line.splitn(5, '\x1f');
+        let (Some(id), Some(short_id), Some(selector), Some(action), Some(time_s)) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            continue;
+        };
+        entries.push(ReflogEntry {
+            id: id.to_string(),
+            short_id: short_id.to_string(),
+            selector: selector.to_string(),
+            action: action.to_string(),
+            time: time_s.parse().unwrap_or(0),
+        });
+    }
+    Ok(entries)
 }
 
 pub fn stage(repo: &GitRepo, paths: &[String]) -> GitResult<()> {
@@ -1226,6 +1757,56 @@ pub fn create_tag(repo: &GitRepo, name: &str, target: &str, message: Option<&str
         None => repo.run(&["tag", name, &target])?,
     };
     Ok(())
+}
+
+/// 删除本地标签（`git tag -d -- <name>`）。
+pub fn delete_tag(repo: &GitRepo, name: &str) -> GitResult<()> {
+    let name = name.trim();
+    if name.is_empty() || name.starts_with('-') {
+        return Err(GitError::CommandFailed("非法标签名".into()));
+    }
+    repo.run(&["tag", "-d", "--", name])?;
+    Ok(())
+}
+
+/// 删除远程标签（`git push <remote> --delete refs/tags/<name>`）。
+pub fn delete_remote_tag(repo: &GitRepo, remote: &str, name: &str) -> GitResult<String> {
+    let remote = remote.trim();
+    let name = name.trim();
+    if remote.is_empty() || remote.starts_with('-') {
+        return Err(GitError::CommandFailed("非法远程名".into()));
+    }
+    if name.is_empty() || name.starts_with('-') {
+        return Err(GitError::CommandFailed("非法标签名".into()));
+    }
+    let refspec = format!("refs/tags/{name}");
+    repo.run(&["push", "--delete", "--", remote, &refspec])?;
+    Ok(format!("已从 {remote} 删除远程标签 {name}"))
+}
+
+/// 推送单个标签到指定远程（`git push <remote> refs/tags/<name>`）。
+pub fn push_tag(repo: &GitRepo, remote: &str, name: &str) -> GitResult<String> {
+    let remote = remote.trim();
+    let name = name.trim();
+    if remote.is_empty() || remote.starts_with('-') {
+        return Err(GitError::CommandFailed("非法远程名".into()));
+    }
+    if name.is_empty() || name.starts_with('-') {
+        return Err(GitError::CommandFailed("非法标签名".into()));
+    }
+    let refspec = format!("refs/tags/{name}");
+    repo.run(&["push", "--", remote, &refspec])?;
+    Ok(format!("已推送标签 {name} 到 {remote}"))
+}
+
+/// 推送全部本地标签到指定远程（`git push <remote> --tags`）。
+pub fn push_all_tags(repo: &GitRepo, remote: &str) -> GitResult<String> {
+    let remote = remote.trim();
+    if remote.is_empty() || remote.starts_with('-') {
+        return Err(GitError::CommandFailed("非法远程名".into()));
+    }
+    repo.run(&["push", "--tags", "--", remote])?;
+    Ok(format!("已推送全部标签到 {remote}"))
 }
 
 /// 撤销 HEAD 提交（IDEA 式 Undo Commit）：分支指针退回父提交，改动原样留在暂存区。
@@ -2089,6 +2670,55 @@ pub fn remote_url(repo: &GitRepo, remote: &str) -> GitResult<String> {
         return Err(GitError::CommandFailed(format!("远程 {remote} 没有配置地址")));
     }
     Ok(url.to_string())
+}
+
+/// 添加远程仓库（`git remote add -- <name> <url>`）。
+pub fn add_remote(repo: &GitRepo, name: &str, url: &str) -> GitResult<()> {
+    let name = name.trim();
+    let url = url.trim();
+    if name.is_empty() || name.starts_with('-') {
+        return Err(GitError::CommandFailed("非法远程名".into()));
+    }
+    if url.is_empty() || url.starts_with('-') {
+        return Err(GitError::CommandFailed("非法远程地址".into()));
+    }
+    repo.run(&["remote", "add", name, url])?;
+    Ok(())
+}
+
+/// 修改远程仓库 URL（`git remote set-url <name> <url>`）。
+pub fn set_remote_url(repo: &GitRepo, name: &str, url: &str) -> GitResult<()> {
+    let name = name.trim();
+    let url = url.trim();
+    if name.is_empty() || name.starts_with('-') {
+        return Err(GitError::CommandFailed("非法远程名".into()));
+    }
+    if url.is_empty() || url.starts_with('-') {
+        return Err(GitError::CommandFailed("非法远程地址".into()));
+    }
+    repo.run(&["remote", "set-url", name, url])?;
+    Ok(())
+}
+
+/// 重命名远程仓库（`git remote rename <old> <new>`）。
+pub fn rename_remote(repo: &GitRepo, old_name: &str, new_name: &str) -> GitResult<()> {
+    let old_name = old_name.trim();
+    let new_name = new_name.trim();
+    if old_name.is_empty() || old_name.starts_with('-') || new_name.is_empty() || new_name.starts_with('-') {
+        return Err(GitError::CommandFailed("非法远程名".into()));
+    }
+    repo.run(&["remote", "rename", old_name, new_name])?;
+    Ok(())
+}
+
+/// 删除远程仓库（`git remote remove <name>`）。
+pub fn remove_remote(repo: &GitRepo, name: &str) -> GitResult<()> {
+    let name = name.trim();
+    if name.is_empty() || name.starts_with('-') {
+        return Err(GitError::CommandFailed("非法远程名".into()));
+    }
+    repo.run(&["remote", "remove", name])?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -4382,6 +5012,7 @@ mod tests {
             branch: Some("feat".to_string()),
             author: Some("Cara".to_string()),
             since: Some("week".to_string()),
+            ..Default::default()
         };
         assert_eq!(subjects(&combo), vec!["feat work"]);
 
@@ -5286,6 +5917,250 @@ mod tests {
         let empty = repo();
         let er = GitRepo::open(empty.path()).unwrap();
         assert!(recent_subjects(&er, 5).is_empty());
+    }
+
+    #[test]
+    fn apply_patch_stages_unstages_and_discards_hunk() {
+        let t = repo();
+        let dir = t.path();
+        commit_file(dir, "a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n", "init");
+        std::fs::write(dir.join("a.txt"), "1-mod\n2\n3\n4\n5\n6\n7\n8\n9\n10-mod\n").unwrap();
+
+        let opened = GitRepo::open(dir).unwrap();
+        let full = worktree_diff(&opened, false, "a.txt").unwrap();
+        // 只取第一个 hunk（文件头 + 第一个 @@ 块）
+        let first_hunk_end = full
+            .match_indices("\n@@ ")
+            .nth(1)
+            .map(|(i, _)| i + 1)
+            .expect("should have 2 hunks");
+        let first_hunk = &full[..first_hunk_end];
+
+        // 1) 暂存第一个 hunk
+        apply_patch(&opened, first_hunk, true, false).unwrap();
+        let staged = worktree_diff(&opened, true, "a.txt").unwrap();
+        let unstaged = worktree_diff(&opened, false, "a.txt").unwrap();
+        assert!(staged.contains("+1-mod"), "{staged}");
+        assert!(!staged.contains("+10-mod"), "{staged}");
+        assert!(unstaged.contains("+10-mod"), "{unstaged}");
+        assert!(!unstaged.contains("+1-mod"), "{unstaged}");
+
+        // 2) 取消暂存第一个 hunk
+        apply_patch(&opened, &staged, true, true).unwrap();
+        assert!(worktree_diff(&opened, true, "a.txt").unwrap().is_empty());
+
+        // 3) 丢弃第二个 hunk（未暂存）
+        let full2 = worktree_diff(&opened, false, "a.txt").unwrap();
+        let second_start = full2.match_indices("\n@@ ").nth(1).unwrap().0 + 1;
+        let header_end = full2.find("\n@@ ").unwrap() + 1;
+        let second_patch = format!("{}{}", &full2[..header_end], &full2[second_start..]);
+        apply_patch(&opened, &second_patch, false, true).unwrap();
+        let content = std::fs::read_to_string(dir.join("a.txt")).unwrap();
+        assert!(content.starts_with("1-mod\n"), "{content}");
+        assert!(content.ends_with("10\n"), "{content}");
+    }
+
+    #[test]
+    fn worktree_diff_ignore_whitespace_hides_indent_only_changes() {
+        let t = repo();
+        let dir = t.path();
+        commit_file(dir, "w.txt", "hello world\n", "init");
+        std::fs::write(dir.join("w.txt"), "  hello   world\n").unwrap();
+
+        let opened = GitRepo::open(dir).unwrap();
+        assert!(!worktree_diff_opts(&opened, false, "w.txt", false).unwrap().is_empty());
+        assert!(worktree_diff_opts(&opened, false, "w.txt", true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn add_to_gitignore_appends_and_deduplicates() {
+        let t = repo();
+        let dir = t.path();
+        commit_file(dir, ".gitignore", "node_modules/\n", "init");
+        let opened = GitRepo::open(dir).unwrap();
+        add_to_gitignore(
+            &opened,
+            &[
+                "node_modules/".into(),
+                "*.log".into(),
+                "dist\\tmp.txt".into(),
+                "*.log".into(),
+            ],
+        )
+        .unwrap();
+        let body = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
+        assert_eq!(body, "node_modules/\n*.log\ndist/tmp.txt\n");
+    }
+
+    #[test]
+    fn init_and_clone_repo_work_end_to_end() {
+        let src = tempfile::tempdir().unwrap();
+        init_repo(src.path()).unwrap();
+        git(src.path(), &["config", "user.name", "Test"]);
+        git(src.path(), &["config", "user.email", "t@example.com"]);
+        commit_file(src.path(), "readme.md", "hi\n", "first");
+
+        let dst_parent = tempfile::tempdir().unwrap();
+        let dst = dst_parent.path().join("cloned");
+        let url = src.path().to_string_lossy().into_owned();
+        clone_repo(&url, &dst).unwrap();
+        assert!(dst.join("readme.md").is_file());
+        assert!(GitRepo::open(&dst).is_ok());
+
+        // 拒绝以 - 开头的 URL（防选项注入）
+        assert!(clone_repo("--upload-pack=evil", &dst_parent.path().join("bad")).is_err());
+    }
+
+    #[test]
+    fn log_filter_grep_pickaxe_and_resolve_hash() {
+        let t = repo();
+        let dir = t.path();
+        let c1 = commit_file(dir, "app.rs", "fn alpha() {}\n", "feat: add alpha");
+        let c2 = commit_file(dir, "app.rs", "fn alpha() {}\nfn magic_token() {}\n", "feat: add magic");
+        let _c3 = commit_file(dir, "other.rs", "const X: i32 = 1;\n", "chore: other");
+
+        let opened = GitRepo::open(dir).unwrap();
+        // grep 搜索提交信息
+        let by_grep = get_log_filtered(
+            &opened,
+            0,
+            20,
+            &LogFilter {
+                grep: Some("ALPHA".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(by_grep.commits.len(), 1);
+        assert_eq!(by_grep.commits[0].id, c1);
+
+        // pickaxe (-S) 搜索代码变更内容
+        let by_pickaxe = get_log_filtered(
+            &opened,
+            0,
+            20,
+            &LogFilter {
+                pickaxe: Some("magic_token".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(by_pickaxe.commits.len(), 1);
+        assert_eq!(by_pickaxe.commits[0].id, c2);
+
+        // 短哈希直达
+        assert_eq!(resolve_commit_hash(&opened, &c1[..7]).unwrap(), c1);
+        assert!(resolve_commit_hash(&opened, "--bad").is_err());
+    }
+
+    #[test]
+    fn file_history_follows_renames_and_returns_diff() {
+        let t = repo();
+        let dir = t.path();
+        commit_file(dir, "old.txt", "v1\n", "create old");
+        git(dir, &["mv", "old.txt", "new.txt"]);
+        git(dir, &["commit", "-q", "-m", "rename old to new"]);
+        let c3 = commit_file(dir, "new.txt", "v1\nv2\n", "edit new");
+
+        let opened = GitRepo::open(dir).unwrap();
+        let hist = get_file_history(&opened, "new.txt", 50).unwrap();
+        assert_eq!(hist.len(), 3, "{hist:?}");
+        assert_eq!(hist[0].commit.id, c3);
+        assert_eq!(hist[0].path, "new.txt");
+        assert_eq!(hist[2].path, "old.txt");
+
+        let diff = get_file_commit_diff(&opened, &c3, "new.txt", false).unwrap();
+        assert!(diff.contains("+v2"), "{diff}");
+    }
+
+    #[test]
+    fn interactive_rebase_reword_squash_drop_and_reflog() {
+        let t = repo();
+        let dir = t.path();
+        let base = commit_file(dir, "a.txt", "base\n", "base");
+        let c1 = commit_file(dir, "b.txt", "b1\n", "wip 1");
+        let c2 = commit_file(dir, "c.txt", "c1\n", "wip 2");
+        let c3 = commit_file(dir, "d.txt", "d1\n", "temp drop me");
+
+        let opened = GitRepo::open(dir).unwrap();
+        let list = get_rebase_commits(&opened, &base).unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].id, c1);
+        assert_eq!(list[2].id, c3);
+
+        // c1 reword + c2 squash into c1 + c3 drop
+        interactive_rebase(
+            &opened,
+            &base,
+            &[
+                RebaseTodoItem {
+                    id: c1.clone(),
+                    action: "reword".into(),
+                    message: Some("feat: first".into()),
+                },
+                RebaseTodoItem {
+                    id: c2.clone(),
+                    action: "squash".into(),
+                    message: Some("feat: combined b and c".into()),
+                },
+                RebaseTodoItem {
+                    id: c3.clone(),
+                    action: "drop".into(),
+                    message: None,
+                },
+            ],
+        )
+        .unwrap();
+
+        let after = get_rebase_commits(&opened, &base).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].subject, "feat: combined b and c");
+        assert!(dir.join("b.txt").is_file());
+        assert!(dir.join("c.txt").is_file());
+        assert!(!dir.join("d.txt").exists());
+
+        // reflog 记录了变基与之前提交，可找回 c3
+        let reflog = get_reflog(&opened, 30).unwrap();
+        assert!(!reflog.is_empty());
+        assert!(reflog.iter().any(|e| e.id == c3), "{reflog:?}");
+    }
+
+    #[test]
+    fn tag_and_remote_crud_end_to_end() {
+        let bare = tempfile::tempdir().unwrap();
+        git(bare.path(), &["init", "--bare", "-q"]);
+
+        let t = repo();
+        let dir = t.path();
+        let c1 = commit_file(dir, "a.txt", "1\n", "init");
+        let opened = GitRepo::open(dir).unwrap();
+
+        // Remote CRUD: add → set-url → rename → remove
+        let bare_url = bare.path().to_string_lossy().into_owned();
+        add_remote(&opened, "upstream", "https://example.invalid/old.git").unwrap();
+        assert_eq!(remote_url(&opened, "upstream").unwrap(), "https://example.invalid/old.git");
+        set_remote_url(&opened, "upstream", &bare_url).unwrap();
+        assert_eq!(remote_url(&opened, "upstream").unwrap(), bare_url);
+        rename_remote(&opened, "upstream", "origin").unwrap();
+        assert!(list_remotes(&opened).unwrap().contains(&"origin".to_string()));
+
+        // Tag CRUD: create → push single → push all → delete remote → delete local
+        create_tag(&opened, "v1.0.0", &c1, Some("release 1")).unwrap();
+        create_tag(&opened, "v1.0.1", &c1, None).unwrap();
+        push_tag(&opened, "origin", "v1.0.0").unwrap();
+        push_all_tags(&opened, "origin").unwrap();
+        let remote_tags = git(bare.path(), &["tag"]);
+        assert!(remote_tags.contains("v1.0.0") && remote_tags.contains("v1.0.1"), "{remote_tags}");
+
+        delete_remote_tag(&opened, "origin", "v1.0.0").unwrap();
+        let remote_tags_after = git(bare.path(), &["tag"]);
+        assert!(!remote_tags_after.contains("v1.0.0"), "{remote_tags_after}");
+
+        delete_tag(&opened, "v1.0.0").unwrap();
+        assert!(!list_refs(&opened).unwrap().iter().any(|r| r.kind == RefKind::Tag && r.name == "v1.0.0"));
+
+        remove_remote(&opened, "origin").unwrap();
+        assert!(list_remotes(&opened).unwrap().is_empty());
     }
 }
 

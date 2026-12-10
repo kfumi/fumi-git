@@ -13,11 +13,16 @@ import type {
   ConflictRegionInput,
   ConflictSuggestion,
   ConflictVersions,
+  FileHistoryEntry,
   GitError,
   GitOperation,
   LogFilter,
   LogPage,
+  OpenTarget,
+  RebaseCommit,
+  RebaseTodoItem,
   RefEntry,
+  ReflogEntry,
   RepoChange,
   RepoMeta,
   RepoStatus,
@@ -55,12 +60,19 @@ export const ipc = {
     fontScale: number;
     zoom: number;
   }) => cmd<void>("set_appearance", p),
+  /** 持久化外部打开仓库的默认程序 */
+  setDefaultOpenTarget: (target: OpenTarget) =>
+    cmd<void>("set_default_open_target", { target }),
   removeRecent: (path: string) => cmd<void>("remove_recent", { path }),
 
   /** 弹出系统目录选择器；取消返回 null。title 可覆盖对话框标题（新建工作树等场景） */
   pickDirectory: (title = "选择 git 仓库目录") =>
     openDialog({ directory: true, multiple: false, title }) as Promise<string | null>,
   openRepo: (path: string) => cmd<RepoMeta>("open_repo", { path }),
+  /** 从远程 URL 克隆仓库到本地目标目录并立即打开 */
+  cloneRepo: (url: string, dest: string) => cmd<RepoMeta>("clone_repo", { url, dest }),
+  /** 将本地目录初始化为 Git 仓库并立即打开 */
+  initRepo: (path: string) => cmd<RepoMeta>("init_repo", { path }),
 
   /**
    * 拓扑序日志分页。filter 缺省 = 全分支全时间（FumiGit 的默认视角）；
@@ -70,11 +82,17 @@ export const ipc = {
     cmd<LogPage>("get_log", { skip, limit, filter: filter ?? null }),
   /** 仓库解析出的提交身份，供「只看我的」筛选 */
   getUserIdentity: () => cmd<UserIdentity>("get_user_identity"),
-  getCommitDetail: (hash: string) => cmd<CommitDetail>("get_commit_detail", { hash }),
+  getCommitDetail: (hash: string, ignoreWhitespace = false) =>
+    cmd<CommitDetail>("get_commit_detail", { hash, ignoreWhitespace }),
   getStatus: () => cmd<RepoStatus>("get_status"),
   /** 工作区单文件 diff：staged=true 读已暂存（diff --cached），否则未暂存 */
-  getWorktreeDiff: (staged: boolean, path: string) =>
-    cmd<string>("get_worktree_diff", { staged, path }),
+  getWorktreeDiff: (staged: boolean, path: string, ignoreWhitespace = false) =>
+    cmd<string>("get_worktree_diff", { staged, path, ignoreWhitespace }),
+  /** 应用单个 patch：Hunk / 行级暂存（cached=true, reverse=false）、取消暂存（cached=true, reverse=true）或丢弃（cached=false, reverse=true） */
+  applyPatch: (patch: string, cached: boolean, reverse: boolean) =>
+    cmd<void>("apply_patch", { patch, cached, reverse }),
+  /** 将忽略规则追加到仓库根 .gitignore（去重） */
+  addToGitignore: (patterns: string[]) => cmd<void>("add_to_gitignore", { patterns }),
   getBranchSummary: () => cmd<BranchSummary>("get_branch_summary"),
 
   switchBranch: (name: string) => cmd<void>("switch_branch", { name }),
@@ -157,6 +175,16 @@ export const ipc = {
     cmd<string>("continue_operation", { op, action: action ?? null }),
   /** 用系统默认应用打开文件（手动编辑冲突） */
   openInEditor: (path: string) => cmd<void>("open_file_in_editor", { path }),
+  /** 用外部程序（VS Code / Cursor / File Explorer / Terminal / Git Bash）打开当前仓库 */
+  openRepoWith: (target: OpenTarget) => cmd<void>("open_repo_with", { target }),
+  /** 用外部程序打开指定目录（如侧栏工作树） */
+  openPathWith: (path: string, target: OpenTarget) =>
+    cmd<void>("open_path_with", { path, target }),
+  /** 在系统文件管理器中定位并选中仓库内某个文件 */
+  revealFile: (path: string) => cmd<void>("reveal_file", { path }),
+  /** 用指定外部程序打开仓库内某个文件 */
+  openWorktreeFileWith: (path: string, target: OpenTarget) =>
+    cmd<void>("open_worktree_file_with", { path, target }),
   /** 反转提交（revert）普通提交；合并提交被后端拦截 */
   revertCommit: (hash: string) => cmd<string>("revert_commit", { hash }),
   /** 拣选单个提交（cherry-pick；空提交返回 NothingToCommit） */
@@ -176,12 +204,46 @@ export const ipc = {
   /** 新建标签；带 message 即附注标签 */
   createTag: (name: string, hash: string, message?: string) =>
     cmd<void>("create_tag", { name, hash, message: message ?? null }),
+  /** 删除本地标签 */
+  deleteTag: (name: string) => cmd<void>("delete_tag", { name }),
+  /** 删除远程标签 */
+  deleteRemoteTag: (remote: string, name: string) =>
+    cmd<string>("delete_remote_tag", { remote, name }),
+  /** 推送单个标签到指定远程 */
+  pushTag: (remote: string, name: string) => cmd<string>("push_tag", { remote, name }),
+  /** 推送全部本地标签到指定远程 */
+  pushAllTags: (remote: string) => cmd<string>("push_all_tags", { remote }),
+  /** 添加远程仓库 */
+  addRemote: (name: string, url: string) => cmd<void>("add_remote", { name, url }),
+  /** 修改远程仓库 URL */
+  setRemoteUrl: (name: string, url: string) => cmd<void>("set_remote_url", { name, url }),
+  /** 重命名远程仓库 */
+  renameRemote: (oldName: string, newName: string) =>
+    cmd<void>("rename_remote", { oldName, newName }),
+  /** 删除远程仓库 */
+  removeRemote: (name: string) => cmd<void>("remove_remote", { name }),
   /** 检出提交（分离 HEAD） */
   checkoutCommit: (hash: string) => cmd<void>("checkout_commit", { hash }),
   /** 把当前分支变基到 refName */
   rebase: (refName: string) => cmd<string>("rebase", { refName }),
   /** 两提交比较：base..head 的文件统计 + 统一 diff */
-  getCompare: (base: string, head: string) => cmd<CompareResult>("get_compare", { base, head }),
+  getCompare: (base: string, head: string, ignoreWhitespace = false) =>
+    cmd<CompareResult>("get_compare", { base, head, ignoreWhitespace }),
+  /** 将短哈希/引用解析为完整提交哈希（供搜索框按 Hash 直达） */
+  resolveCommitHash: (rev: string) => cmd<string>("resolve_commit_hash", { rev }),
+  /** 单文件演进历史（git log --follow -- <path>） */
+  getFileHistory: (path: string, limit = 200) =>
+    cmd<FileHistoryEntry[]>("get_file_history", { path, limit }),
+  /** 某次提交里单个文件的 diff patch */
+  getFileCommitDiff: (hash: string, path: string, ignoreWhitespace = false) =>
+    cmd<string>("get_file_commit_diff", { hash, path, ignoreWhitespace }),
+  /** 列出 onto..HEAD 中待交互式变基的线性提交（旧→新） */
+  getRebaseCommits: (onto: string) => cmd<RebaseCommit[]>("get_rebase_commits", { onto }),
+  /** 执行交互式变基（pick / reword / squash / fixup / drop / 重排） */
+  interactiveRebase: (onto: string, items: RebaseTodoItem[]) =>
+    cmd<string>("interactive_rebase", { onto, items }),
+  /** 读取 HEAD 的 reflog 指针移动历史 */
+  getReflog: (limit = 150) => cmd<ReflogEntry[]>("get_reflog", { limit }),
   /** 改写 HEAD 提交信息（git commit --amend；已暂存的改动会一并并入） */
   amendMessage: (message: string) => cmd<void>("amend_message", { message }),
 

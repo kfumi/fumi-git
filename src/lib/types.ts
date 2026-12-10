@@ -18,7 +18,7 @@ export interface LogPage {
   done: boolean;
 }
 
-/** 图谱筛选（分支 / 提交者 / 日期）——一律下推 git，见 .scratch/graph-filter */
+/** 图谱筛选（分支 / 提交者 / 日期 / 全量搜索 / Pickaxe）——一律下推 git */
 export interface LogFilter {
   /** 本地分支短名；null = 所有分支（--all） */
   branch: string | null;
@@ -26,6 +26,44 @@ export interface LogFilter {
   author: string | null;
   /** 时间范围档位；null = 全部时间 */
   since: 'day' | 'week' | 'month' | null;
+  /** 全量提交信息搜索（下推 git log --grep）；null/undefined = 不限 */
+  grep?: string | null;
+  /** 代码变更内容搜索（Pickaxe：下推 git log -S）；null/undefined = 不限 */
+  pickaxe?: string | null;
+}
+
+/** 单文件演进历史条目（git log --follow -- <path>） */
+export interface FileHistoryEntry {
+  commit: CommitEntry;
+  /** 该提交中该文件的实际路径（跨重命名跟踪） */
+  path: string;
+}
+
+/** 交互式变基待重放提交 */
+export interface RebaseCommit {
+  id: string;
+  short_id: string;
+  subject: string;
+  message: string;
+  author_name: string;
+  time: number;
+}
+
+export type RebaseAction = 'pick' | 'reword' | 'squash' | 'fixup' | 'drop';
+
+export interface RebaseTodoItem {
+  id: string;
+  action: RebaseAction;
+  message?: string | null;
+}
+
+/** Reflog 条目（git reflog show） */
+export interface ReflogEntry {
+  id: string;
+  short_id: string;
+  selector: string;
+  action: string;
+  time: number;
 }
 
 /** 仓库解析出的提交身份（user.name / user.email）；未配置的项为 null */
@@ -120,6 +158,9 @@ export interface RepoEntry {
   last_opened: number;
 }
 
+/** 外部打开仓库的目标程序 */
+export type OpenTarget = 'vscode' | 'cursor' | 'file_explorer' | 'terminal' | 'git_bash';
+
 export interface AppConfig {
   recent_repos: RepoEntry[];
   theme: ThemeMode;
@@ -132,6 +173,8 @@ export interface AppConfig {
   zoom: number;
   /** AI 提交信息生成（默认关闭；密钥不在配置里，见系统凭据库） */
   ai: AiConfig;
+  /** 外部打开仓库的默认程序（缺省 file_explorer） */
+  default_open_target?: OpenTarget;
 }
 
 /** AI 配置（config.json 里的部分，不含密钥） */

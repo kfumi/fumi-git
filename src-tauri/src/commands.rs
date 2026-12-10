@@ -14,6 +14,7 @@ use crate::config::{self, AiConfig, AppConfig};
 use crate::git::{
     self, BranchSummary, CommitDetail, GitError, GitRepo, GitResult, LogPage, RepoMeta, RepoStatus,
 };
+use crate::open_target::{self, OpenTarget};
 use crate::secrets;
 use crate::watcher;
 
@@ -140,6 +141,32 @@ pub fn set_appearance(
     Ok(())
 }
 
+/// 持久化外部打开仓库的默认程序（vscode / cursor / file_explorer / terminal / git_bash）。
+#[tauri::command]
+pub fn set_default_open_target(state: State<'_, AppState>, target: String) -> Result<(), String> {
+    let parsed = OpenTarget::parse(&target).map_err(|e| e.to_string())?;
+    if let Ok(mut cfg) = state.config.lock() {
+        cfg.default_open_target = parsed.as_str().to_string();
+    }
+    save_config(&state);
+    Ok(())
+}
+
+fn activate_repo(app: &AppHandle, state: &AppState, repo: GitRepo, meta: &RepoMeta) {
+    if let Ok(mut active) = state.active.lock() {
+        *active = Some(repo.clone());
+    }
+    // 换绑监听：linked worktree 下 root/.git 是**文件**，必须把 gitdir 与公共目录一起交给 watcher
+    if let Ok(mut slot) = state.repo_watcher.lock() {
+        *slot = watcher::start(app, &repo.root, &repo.gitdir, &repo.common_dir).ok();
+    }
+    // 更新最近列表
+    if let Ok(mut cfg) = state.config.lock() {
+        config::touch_recent(&mut cfg, &meta.path, &meta.name);
+    }
+    save_config(state);
+}
+
 #[tauri::command]
 pub async fn open_repo(
     app: AppHandle,
@@ -156,18 +183,47 @@ pub async fn open_repo(
     .map_err(|e| GitError::Io(format!("git 任务执行失败：{e}")))??;
 
     // 2) 回到 async 上下文改状态：都是短临界区，不跨 await 持锁
-    if let Ok(mut active) = state.active.lock() {
-        *active = Some(repo.clone());
-    }
-    // 换绑监听：linked worktree 下 root/.git 是**文件**，必须把 gitdir 与公共目录一起交给 watcher
-    if let Ok(mut slot) = state.repo_watcher.lock() {
-        *slot = watcher::start(&app, &repo.root, &repo.gitdir, &repo.common_dir).ok();
-    }
-    // 更新最近列表
-    if let Ok(mut cfg) = state.config.lock() {
-        config::touch_recent(&mut cfg, &meta.path, &meta.name);
-    }
-    save_config(&state);
+    activate_repo(&app, &state, repo, &meta);
+    Ok(meta)
+}
+
+#[tauri::command]
+pub async fn clone_repo(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    dest: String,
+) -> Result<RepoMeta, GitError> {
+    let (repo, meta) = tauri::async_runtime::spawn_blocking(move || {
+        let cloned = git::clone_repo(&url, std::path::Path::new(&dest))?;
+        let repo = GitRepo::open(&cloned)?;
+        let meta = git::repo_meta(&repo);
+        Ok::<_, GitError>((repo, meta))
+    })
+    .await
+    .map_err(|e| GitError::Io(format!("克隆任务执行失败：{e}")))??;
+
+    activate_repo(&app, &state, repo, &meta);
+    Ok(meta)
+}
+
+#[tauri::command]
+pub async fn init_repo(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<RepoMeta, GitError> {
+    let (repo, meta) = tauri::async_runtime::spawn_blocking(move || {
+        let dir = std::path::Path::new(&path);
+        git::init_repo(dir)?;
+        let repo = GitRepo::open(dir)?;
+        let meta = git::repo_meta(&repo);
+        Ok::<_, GitError>((repo, meta))
+    })
+    .await
+    .map_err(|e| GitError::Io(format!("初始化仓库失败：{e}")))??;
+
+    activate_repo(&app, &state, repo, &meta);
     Ok(meta)
 }
 
@@ -203,8 +259,10 @@ pub async fn get_user_identity(state: State<'_, AppState>) -> Result<git::UserId
 pub async fn get_commit_detail(
     state: State<'_, AppState>,
     hash: String,
+    ignore_whitespace: Option<bool>,
 ) -> Result<CommitDetail, GitError> {
-    offload(state, move |repo| git::get_commit_detail(repo, &hash)).await
+    let iw = ignore_whitespace.unwrap_or(false);
+    offload(state, move |repo| git::get_commit_detail_opts(repo, &hash, iw)).await
 }
 
 #[tauri::command]
@@ -217,8 +275,31 @@ pub async fn get_worktree_diff(
     state: State<'_, AppState>,
     staged: bool,
     path: String,
+    ignore_whitespace: Option<bool>,
 ) -> Result<String, GitError> {
-    offload(state, move |repo| git::worktree_diff(repo, staged, &path)).await
+    let iw = ignore_whitespace.unwrap_or(false);
+    offload(state, move |repo| git::worktree_diff_opts(repo, staged, &path, iw)).await
+}
+
+#[tauri::command]
+pub async fn apply_patch(
+    state: State<'_, AppState>,
+    patch: String,
+    cached: bool,
+    reverse: bool,
+) -> Result<(), GitError> {
+    offload_write(state, move |repo| {
+        git::apply_patch(repo, &patch, cached, reverse)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn add_to_gitignore(
+    state: State<'_, AppState>,
+    patterns: Vec<String>,
+) -> Result<(), GitError> {
+    offload_write(state, move |repo| git::add_to_gitignore(repo, &patterns)).await
 }
 
 #[tauri::command]
@@ -381,6 +462,51 @@ pub fn open_file_in_editor(state: State<'_, AppState>, path: String) -> Result<(
     let abs = git::worktree_path(&repo, &path)?;
     tauri_plugin_opener::open_path(&abs, None::<&str>)
         .map_err(|e| GitError::Io(e.to_string()))
+}
+
+/// 用外部程序（VS Code / Cursor / File Explorer / Terminal / Git Bash）打开当前仓库目录。
+#[tauri::command]
+pub async fn open_repo_with(state: State<'_, AppState>, target: String) -> Result<(), GitError> {
+    let parsed = OpenTarget::parse(&target)?;
+    let repo = active_repo(&state)?;
+    tauri::async_runtime::spawn_blocking(move || open_target::open_dir_with(&repo.root, parsed))
+        .await
+        .map_err(|e| GitError::Io(format!("启动外部程序失败：{e}")))?
+}
+
+/// 用外部程序打开指定目录（如侧栏 linked worktree 目录）。
+#[tauri::command]
+pub async fn open_path_with(path: String, target: String) -> Result<(), GitError> {
+    let parsed = OpenTarget::parse(&target)?;
+    let dir = PathBuf::from(path);
+    tauri::async_runtime::spawn_blocking(move || open_target::open_dir_with(&dir, parsed))
+        .await
+        .map_err(|e| GitError::Io(format!("启动外部程序失败：{e}")))?
+}
+
+/// 在系统文件管理器中定位并选中仓库内某个文件。
+#[tauri::command]
+pub async fn reveal_file(state: State<'_, AppState>, path: String) -> Result<(), GitError> {
+    let repo = active_repo(&state)?;
+    let abs = git::worktree_path(&repo, &path)?;
+    tauri::async_runtime::spawn_blocking(move || open_target::reveal_in_explorer(&abs))
+        .await
+        .map_err(|e| GitError::Io(format!("定位文件失败：{e}")))?
+}
+
+/// 用指定外部程序打开仓库内某个文件。
+#[tauri::command]
+pub async fn open_worktree_file_with(
+    state: State<'_, AppState>,
+    path: String,
+    target: String,
+) -> Result<(), GitError> {
+    let parsed = OpenTarget::parse(&target)?;
+    let repo = active_repo(&state)?;
+    let abs = git::worktree_path(&repo, &path)?;
+    tauri::async_runtime::spawn_blocking(move || open_target::open_file_with(&abs, parsed))
+        .await
+        .map_err(|e| GitError::Io(format!("打开文件失败：{e}")))?
 }
 
 #[tauri::command]
@@ -633,6 +759,66 @@ pub async fn create_tag(
 }
 
 #[tauri::command]
+pub async fn delete_tag(state: State<'_, AppState>, name: String) -> Result<(), GitError> {
+    offload_write(state, move |repo| git::delete_tag(repo, &name)).await
+}
+
+#[tauri::command]
+pub async fn delete_remote_tag(
+    state: State<'_, AppState>,
+    remote: String,
+    name: String,
+) -> Result<String, GitError> {
+    offload_write(state, move |repo| git::delete_remote_tag(repo, &remote, &name)).await
+}
+
+#[tauri::command]
+pub async fn push_tag(
+    state: State<'_, AppState>,
+    remote: String,
+    name: String,
+) -> Result<String, GitError> {
+    offload_write(state, move |repo| git::push_tag(repo, &remote, &name)).await
+}
+
+#[tauri::command]
+pub async fn push_all_tags(state: State<'_, AppState>, remote: String) -> Result<String, GitError> {
+    offload_write(state, move |repo| git::push_all_tags(repo, &remote)).await
+}
+
+#[tauri::command]
+pub async fn add_remote(
+    state: State<'_, AppState>,
+    name: String,
+    url: String,
+) -> Result<(), GitError> {
+    offload_write(state, move |repo| git::add_remote(repo, &name, &url)).await
+}
+
+#[tauri::command]
+pub async fn set_remote_url(
+    state: State<'_, AppState>,
+    name: String,
+    url: String,
+) -> Result<(), GitError> {
+    offload_write(state, move |repo| git::set_remote_url(repo, &name, &url)).await
+}
+
+#[tauri::command]
+pub async fn rename_remote(
+    state: State<'_, AppState>,
+    old_name: String,
+    new_name: String,
+) -> Result<(), GitError> {
+    offload_write(state, move |repo| git::rename_remote(repo, &old_name, &new_name)).await
+}
+
+#[tauri::command]
+pub async fn remove_remote(state: State<'_, AppState>, name: String) -> Result<(), GitError> {
+    offload_write(state, move |repo| git::remove_remote(repo, &name)).await
+}
+
+#[tauri::command]
 pub async fn checkout_commit(state: State<'_, AppState>, hash: String) -> Result<(), GitError> {
     offload_write(state, move |repo| git::checkout_commit(repo, &hash)).await
 }
@@ -652,8 +838,71 @@ pub async fn get_compare(
     state: State<'_, AppState>,
     base: String,
     head: String,
+    ignore_whitespace: Option<bool>,
 ) -> Result<git::CompareResult, GitError> {
-    offload(state, move |repo| git::get_compare(repo, &base, &head)).await
+    let iw = ignore_whitespace.unwrap_or(false);
+    offload(state, move |repo| git::get_compare_opts(repo, &base, &head, iw)).await
+}
+
+#[tauri::command]
+pub async fn resolve_commit_hash(
+    state: State<'_, AppState>,
+    rev: String,
+) -> Result<String, GitError> {
+    offload(state, move |repo| git::resolve_commit_hash(repo, &rev)).await
+}
+
+#[tauri::command]
+pub async fn get_file_history(
+    state: State<'_, AppState>,
+    path: String,
+    limit: Option<usize>,
+) -> Result<Vec<git::FileHistoryEntry>, GitError> {
+    let n = limit.unwrap_or(200);
+    offload(state, move |repo| git::get_file_history(repo, &path, n)).await
+}
+
+#[tauri::command]
+pub async fn get_file_commit_diff(
+    state: State<'_, AppState>,
+    hash: String,
+    path: String,
+    ignore_whitespace: Option<bool>,
+) -> Result<String, GitError> {
+    let iw = ignore_whitespace.unwrap_or(false);
+    offload(state, move |repo| {
+        git::get_file_commit_diff(repo, &hash, &path, iw)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_rebase_commits(
+    state: State<'_, AppState>,
+    onto: String,
+) -> Result<Vec<git::RebaseCommit>, GitError> {
+    offload(state, move |repo| git::get_rebase_commits(repo, &onto)).await
+}
+
+#[tauri::command]
+pub async fn interactive_rebase(
+    state: State<'_, AppState>,
+    onto: String,
+    items: Vec<git::RebaseTodoItem>,
+) -> Result<String, GitError> {
+    offload_write(state, move |repo| {
+        git::interactive_rebase(repo, &onto, &items)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_reflog(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<git::ReflogEntry>, GitError> {
+    let n = limit.unwrap_or(150);
+    offload(state, move |repo| git::get_reflog(repo, n)).await
 }
 
 // ── AI 提交信息生成 ─────────────────────────────────────────────────────────

@@ -25,7 +25,13 @@ export const SINCE_ITEMS: { value: NonNullable<LogFilter["since"]>; label: strin
 
 /** 是否有图谱筛选在生效（决定「清除筛选」入口与图谱空态文案） */
 export function logFilterActive(f: LogFilter): boolean {
-  return f.branch !== null || f.author !== null || f.since !== null;
+  return (
+    f.branch !== null ||
+    f.author !== null ||
+    f.since !== null ||
+    Boolean(f.grep) ||
+    Boolean(f.pickaxe)
+  );
 }
 
 /** 「只看我的」的过滤值：邮箱优先（唯一性更好），退化到姓名；都未配置则 null（入口禁用） */
