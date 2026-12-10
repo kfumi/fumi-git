@@ -52,6 +52,8 @@ pub struct AppConfig {
     pub zoom: f32,
     /// AI 提交信息生成（默认关闭）
     pub ai: AiConfig,
+    /// 外部打开仓库的默认目标：vscode | cursor | file_explorer | terminal | git_bash
+    pub default_open_target: String,
 }
 
 impl Default for AppConfig {
@@ -64,6 +66,7 @@ impl Default for AppConfig {
             font_scale: 1.0,
             zoom: 1.0,
             ai: AiConfig::default(),
+            default_open_target: "file_explorer".into(),
         }
     }
 }
@@ -200,5 +203,20 @@ mod tests {
         // 密钥绝不落进配置文件
         let raw = std::fs::read_to_string(&p).unwrap();
         assert!(!raw.contains("api_key"), "配置文件不应出现 api_key 字段");
+    }
+
+    #[test]
+    fn default_open_target_defaults_and_roundtrips() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.json");
+        std::fs::write(&p, r#"{"recent_repos":[],"theme":"dark"}"#).unwrap();
+        let legacy = load(&p);
+        assert_eq!(legacy.default_open_target, "file_explorer");
+
+        let mut cfg = legacy;
+        cfg.default_open_target = "vscode".into();
+        save(&p, &cfg);
+        let loaded = load(&p);
+        assert_eq!(loaded.default_open_target, "vscode");
     }
 }

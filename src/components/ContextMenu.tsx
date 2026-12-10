@@ -11,6 +11,8 @@ export type MenuItem = MenuAction | MenuSeparator | MenuHeader;
 export interface MenuAction {
   kind?: "item";
   label: string;
+  /** 左侧图标（如外部打开方式的程序图标） */
+  icon?: React.ReactNode;
   /** 右侧灰字提示（快捷键 / 说明 / 提交数等） */
   hint?: string;
   /** 勾选态（筛选下拉用）；只有列表里出现过 checked 才占左侧勾选位 */
@@ -124,6 +126,7 @@ function MenuRows({
             className="flex h-8 w-full items-center gap-2 px-3 text-left text-xs text-dim opacity-40"
           >
             {showCheck && checkSlot(item)}
+            {item.icon}
             <span className={item.active ? "truncate font-medium text-ink" : "truncate"}>
               {item.label}
             </span>
@@ -154,6 +157,7 @@ function MenuRows({
             }
           >
             {showCheck && checkSlot(item)}
+            {item.icon}
             <span className={item.active ? "truncate font-medium text-ink" : "truncate"}>
               {item.label}
             </span>

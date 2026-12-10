@@ -12,7 +12,16 @@ import {
   ZOOM,
 } from "../appearance";
 import { aiErrorText, useAi } from "../stores/ai";
-import type { AiConfig, AiConfigView, AiLanguage, AiProvider, ThemeMode } from "../lib/types";
+import { useRepo } from "../stores/repo";
+import { normalizeOpenTarget, OPEN_TARGET_OPTIONS } from "../lib/openTargets";
+import type {
+  AiConfig,
+  AiConfigView,
+  AiLanguage,
+  AiProvider,
+  OpenTarget,
+  ThemeMode,
+} from "../lib/types";
 
 export function SettingsDialog() {
   const open = useAppearance((s) => s.settingsOpen);
@@ -54,6 +63,7 @@ export function SettingsDialog() {
         <ThemeSection />
         <FontSection />
         <ScaleSection />
+        <OpenTargetSection />
         <AiSection />
       </div>
     </div>
@@ -228,6 +238,33 @@ function ScaleSection() {
           ariaLabel="缩放"
           hint="Ctrl+= / - / 0"
         />
+      </Row>
+    </section>
+  );
+}
+
+function OpenTargetSection() {
+  const configured = useRepo((s) => s.config?.default_open_target);
+  const setDefaultOpenTarget = useRepo((s) => s.setDefaultOpenTarget);
+  const current = normalizeOpenTarget(configured);
+  const selectCls =
+    "h-8 min-w-0 flex-1 rounded-lg border border-brd bg-panel2 px-2.5 text-xs text-ink outline-none transition-colors focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]";
+  return (
+    <section className="px-5 pb-1">
+      <SectionTitle label="外部打开" />
+      <Row label="默认程序">
+        <select
+          value={current}
+          onChange={(e) => void setDefaultOpenTarget(e.target.value as OpenTarget)}
+          className={selectCls}
+          aria-label="默认外部打开程序"
+        >
+          {OPEN_TARGET_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
       </Row>
     </section>
   );
