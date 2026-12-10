@@ -93,7 +93,11 @@ export function WorkDiffView() {
         {loading ? (
           <p className="text-xs text-faint">加载 diff…</p>
         ) : workDiff ? (
-          <DiffView patch={workDiff} />
+          <DiffView
+            patch={workDiff}
+            filePath={workFile}
+            partialMode={workStaged ? "staged" : "unstaged"}
+          />
         ) : (
           <p className="text-xs text-faint">无文本变更（可能是二进制文件）</p>
         )}
@@ -123,7 +127,7 @@ export function StashDiffView() {
         {stashView.loading ? (
           <p className="text-xs text-faint">加载 diff…</p>
         ) : stashView.patch ? (
-          <DiffView patch={stashView.patch} />
+          <DiffView patch={stashView.patch} showIgnoreWhitespace={false} />
         ) : (
           <p className="text-xs text-faint">无文本变更（可能是二进制文件）</p>
         )}

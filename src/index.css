@@ -88,8 +88,16 @@ html[data-mode="dark"] {
   --bad-soft: rgba(224, 89, 108, 0.12);
   --diff-add-text: #8ad9b6;
   --diff-add-bg: rgba(79, 174, 130, 0.12);
+  --diff-add-word-bg: rgba(79, 174, 130, 0.34);
   --diff-del-text: #f0a0ab;
   --diff-del-bg: rgba(224, 89, 108, 0.1);
+  --diff-del-word-bg: rgba(224, 89, 108, 0.32);
+  /* 语法高亮令牌（暖墨基线） */
+  --syn-kw: #e58e73;
+  --syn-str: #8ec99f;
+  --syn-cmt: #7d766b;
+  --syn-num: #dfb16c;
+  --syn-type: #7db4e0;
   /* 顶缘内高光：深色下让面板像有厚度的实体，而不是一块贴图 */
   --inset-hi: rgba(255, 246, 235, 0.05);
   /* 浮层阴影：1px 近影交代边界 + 大范围远影交代高度 */
@@ -130,8 +138,16 @@ html[data-mode="light"] {
   --bad-soft: rgba(184, 51, 74, 0.09);
   --diff-add-text: #146b48;
   --diff-add-bg: rgba(44, 130, 94, 0.11);
+  --diff-add-word-bg: rgba(44, 130, 94, 0.28);
   --diff-del-text: #a3293e;
   --diff-del-bg: rgba(184, 51, 74, 0.09);
+  --diff-del-word-bg: rgba(184, 51, 74, 0.24);
+  /* 语法高亮令牌（纸白基线） */
+  --syn-kw: #b03a22;
+  --syn-str: #25704d;
+  --syn-cmt: #857d70;
+  --syn-num: #8f5f14;
+  --syn-type: #1f6499;
   --inset-hi: rgba(255, 255, 255, 0.85);
   --card-shadow:
     0 1px 2px rgba(45, 37, 25, 0.07),
