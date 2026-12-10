@@ -158,6 +158,10 @@ export function GraphList() {
   const selectedId = useRepo((s) => s.selectedId);
   const select = useRepo((s) => s.select);
   const loadMore = useRepo((s) => s.loadMore);
+  const mainTab = useRepo((s) => s.mainTab);
+  const savedScrollTop = useRepo((s) => s.graphScrollTop);
+  const setSavedScrollTop = useRepo((s) => s.setGraphScrollTop);
+  const metaPath = useRepo((s) => s.meta?.path ?? null);
   const scrollToId = useRepo((s) => s.scrollToId);
   const scrollNonce = useRepo((s) => s.scrollNonce);
   const checkout = useRepo((s) => s.checkout);
@@ -173,6 +177,9 @@ export function GraphList() {
   const createTagFlow = useRepo((s) => s.createTagFlow);
   const checkoutCommitFlow = useRepo((s) => s.checkoutCommitFlow);
   const compareWithHead = useRepo((s) => s.compareWithHead);
+  const compareCommits = useRepo((s) => s.compareCommits);
+  const compare = useRepo((s) => s.compare);
+  const openInteractiveRebase = useRepo((s) => s.openInteractiveRebase);
   const amendMessageFlow = useRepo((s) => s.amendMessageFlow);
   const undoCommitFlow = useRepo((s) => s.undoCommitFlow);
   const refs = useRepo((s) => s.refs);
@@ -217,6 +224,10 @@ export function GraphList() {
     createTag: (id) => createTagFlow(id),
     checkoutCommit: (id) => void checkoutCommitFlow(id),
     compareWithHead: (id) => void compareWithHead(id),
+    compareWithSelected: (id) => {
+      if (selectedId && selectedId !== id) void compareCommits(id, selectedId);
+    },
+    interactiveRebase: (id) => openInteractiveRebase(id),
     amendMessage: (id) => amendMessageFlow(id),
     undoCommit: (id) => undoCommitFlow(id),
     renameBranch: (b) => renameBranchFlow(b),
@@ -252,6 +263,8 @@ export function GraphList() {
         isHead: commit.refs.includes("HEAD"),
         detached: detachedHead(summary) !== null,
         currentBranch: detachedHead(summary) ? null : (summary?.branch ?? null),
+        selectedOtherShort:
+          selectedId && selectedId !== commit.id ? selectedId.slice(0, 7) : null,
       },
     });
   };
@@ -295,18 +308,80 @@ export function GraphList() {
 
   const graphW = graphWidth(viewCols);
 
+  // 切换仓库标签页后恢复该仓库上次的图谱滚动位置
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (savedScrollTop > 0 && el.scrollTop !== savedScrollTop) {
+      el.scrollTop = savedScrollTop;
+      setScrollTop(savedScrollTop);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [metaPath, rows.length > 0]);
+
+  // 键盘导航（↑ / ↓ 或 J / K）：在历史视图且无输入框/弹窗聚焦时快速浏览提交与 diff
+  useEffect(() => {
+    if (mainTab !== "history") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const tag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const st = useRepo.getState();
+      if (
+        st.dialog ||
+        st.commandPaletteOpen ||
+        st.cloneDialog ||
+        st.remoteDialogOpen ||
+        st.reflogOpen ||
+        st.fileHistoryPath ||
+        st.interactiveRebaseOnto ||
+        st.conflictDialogOpen ||
+        st.worktreeDialog
+      ) {
+        return;
+      }
+      let delta = 0;
+      if (e.key === "ArrowDown" || e.key === "j") delta = 1;
+      else if (e.key === "ArrowUp" || e.key === "k") delta = -1;
+      else return;
+      if (rows.length === 0) return;
+
+      e.preventDefault();
+      const curIdx = selectedId ? rows.findIndex((r) => r.id === selectedId) : -1;
+      const nextIdx =
+        curIdx < 0
+          ? 0
+          : Math.min(rows.length - 1, Math.max(0, curIdx + delta));
+      const target = rows[nextIdx];
+      if (!target) return;
+      void select(target.id);
+      const el = scrollRef.current;
+      if (el) {
+        const rowTop = nextIdx * ROW_H;
+        const rowBottom = rowTop + ROW_H;
+        if (rowTop < el.scrollTop) el.scrollTop = rowTop;
+        else if (rowBottom > el.scrollTop + el.clientHeight) {
+          el.scrollTop = rowBottom - el.clientHeight;
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mainTab, rows, selectedId, select]);
+
   const onScroll = useCallback(() => {
     cancelAnimationFrame(rafRef.current);
     rafRef.current = requestAnimationFrame(() => {
       const el = scrollRef.current;
       if (!el) return;
       setScrollTop(el.scrollTop);
+      setSavedScrollTop(el.scrollTop);
       setViewportH(el.clientHeight);
       if (el.scrollHeight - el.scrollTop - el.clientHeight < ROW_H * 20) {
         void loadMore();
       }
     });
-  }, [loadMore]);
+  }, [loadMore, setSavedScrollTop]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -381,9 +456,20 @@ export function GraphList() {
               key={rows[vi.index].id}
               commit={rows[vi.index]}
               selected={rows[vi.index].id === selectedId}
+              compared={
+                compare !== null &&
+                (compare.base === rows[vi.index].id || compare.head === rows[vi.index].id)
+              }
               top={vi.start}
               graphW={graphW}
-              onSelect={() => select(rows[vi.index].id)}
+              onSelect={(e) => {
+                const targetId = rows[vi.index].id;
+                if ((e.ctrlKey || e.metaKey) && selectedId && selectedId !== targetId) {
+                  void compareCommits(targetId, selectedId);
+                } else {
+                  void select(targetId);
+                }
+              }}
               onContextMenu={(e) => openCommitMenu(e, rows[vi.index])}
             />
           ))}
@@ -427,6 +513,7 @@ export function GraphList() {
 function CommitRow({
   commit,
   selected,
+  compared,
   top,
   graphW,
   onSelect,
@@ -434,9 +521,10 @@ function CommitRow({
 }: {
   commit: CommitEntry;
   selected: boolean;
+  compared?: boolean;
   top: number;
   graphW: number;
-  onSelect: () => void;
+  onSelect: (e: React.MouseEvent) => void;
   onContextMenu?: (e: React.MouseEvent) => void;
 }) {
   const tint = avatarColor(commit.author_name);
@@ -447,7 +535,7 @@ function CommitRow({
       style={{ top, height: ROW_H, paddingLeft: graphW + 16 }}
       className={
         "absolute left-0 right-0 grid cursor-pointer grid-cols-[1fr_76px_112px_56px] items-center gap-[10px] overflow-hidden pr-3.5 transition-colors " +
-        (selected ? "bg-sel-strong" : "hover:bg-hover")
+        (selected ? "bg-sel-strong" : compared ? "bg-sel" : "hover:bg-hover")
       }
     >
       {/* 选中行左缘朱砂细条：在图形画布的留白里，不与连线抢空间 */}
@@ -464,7 +552,7 @@ function CommitRow({
           {commit.subject}
         </div>
         {commit.refs.length > 0 && (
-          <div className="mt-1 flex items-center overflow-hidden whitespace-nowrap">
+          <div className="mt-1 flex items-center gap-1.5 overflow-hidden whitespace-nowrap">
             <RefChips refs={commit.refs} max={4} />
           </div>
         )}
