@@ -2,7 +2,7 @@
 // 背景母题 = 一幅极简提交图谱（与 Canvas 图谱同一套 lane 几何 / 分支调色板 / 空心节点），
 // 边缘用 mask 融进底色——只留氛围，不与前景争夺注意力。
 // 2026-11 重构：主干改用品牌朱砂，侧枝取图谱调色板；标题 / CTA / 最近列表按「墨与朱砂」体系重排。
-import { ArrowRight, Folder, FolderOpen, X } from "lucide-react";
+import { ArrowRight, Folder, FolderOpen, FolderPlus, GitFork, X } from "lucide-react";
 import { useRepo } from "../stores/repo";
 import logo from "../assets/logo.png";
 
@@ -11,6 +11,8 @@ export function Welcome() {
   const openRepo = useRepo((s) => s.openRepo);
   const removeRecent = useRepo((s) => s.removeRecent);
   const pickAndOpen = useRepo((s) => s.pickAndOpenRepo);
+  const openCloneDialog = useRepo((s) => s.openCloneDialog);
+  const pickAndInit = useRepo((s) => s.pickAndInitRepo);
   const recent = config?.recent_repos ?? [];
 
   return (
@@ -39,19 +41,37 @@ export function Welcome() {
           </p>
         </div>
 
-        <button
-          onClick={() => void pickAndOpen()}
+        <div
           style={{ animationDelay: "70ms" }}
-          className="btn-primary rise-in group relative mt-8 h-10 rounded-[9px] px-5 text-[0.8125rem]"
+          className="rise-in relative mt-8 flex flex-wrap items-center justify-center gap-2.5"
         >
-          <FolderOpen size={15} aria-hidden />
-          打开仓库目录
-          <ArrowRight
-            size={14}
-            aria-hidden
-            className="ml-1 opacity-70 transition-transform duration-200 group-hover:translate-x-0.5"
-          />
-        </button>
+          <button
+            onClick={() => void pickAndOpen()}
+            className="btn-primary group h-10 rounded-[9px] px-5 text-[0.8125rem]"
+          >
+            <FolderOpen size={15} aria-hidden />
+            打开仓库目录
+            <ArrowRight
+              size={14}
+              aria-hidden
+              className="ml-1 opacity-70 transition-transform duration-200 group-hover:translate-x-0.5"
+            />
+          </button>
+          <button
+            onClick={openCloneDialog}
+            className="btn-ghost h-10 rounded-[9px] border border-brd bg-panel px-4 text-[0.8125rem]"
+          >
+            <GitFork size={14} aria-hidden />
+            从 URL 克隆…
+          </button>
+          <button
+            onClick={() => void pickAndInit()}
+            className="btn-ghost h-10 rounded-[9px] border border-brd bg-panel px-4 text-[0.8125rem]"
+          >
+            <FolderPlus size={14} aria-hidden />
+            初始化仓库
+          </button>
+        </div>
 
         {recent.length > 0 && (
           <div

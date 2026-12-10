@@ -27,6 +27,8 @@ import type {
   GitOperation,
   LogFilter,
   LogPage,
+  OpenTarget,
+  RebaseTodoItem,
   RefEntry,
   RepoChange,
   RepoMeta,
@@ -51,6 +53,28 @@ export const EMPTY_LOG_FILTER: LogFilter = { branch: null, since: null, author: 
 
 /** 写操作后抑制 watcher 事件的窗口：必须 > watcher 的 500ms 防抖，否则抑制不住那一轮 */
 export const REPO_CHANGE_SUPPRESS_MS = 1200;
+
+/** 多仓库标签页条目 */
+export interface RepoTabEntry {
+  path: string;
+  name: string;
+  branch: string;
+}
+
+/** 每个仓库标签页切换时保留的 UI 状态快照 */
+export interface RepoTabSnapshot {
+  mainTab: "changes" | "history";
+  filter: string;
+  logFilter: LogFilter;
+  selectedId: string | null;
+  openFiles: string[];
+  detailFile: string | null;
+  workFile: string | null;
+  workStaged: boolean;
+  commitDraft: string;
+  commitAmend: boolean;
+  graphScrollTop: number;
+}
 
 export interface Toast {
   id: number;
@@ -207,11 +231,93 @@ interface RepoState {
     data: CompareResult | null;
     loading: boolean;
   } | null;
+  /** Diff 视图偏好（持久化到 localStorage）：行内/并排、词级高亮、忽略空白 (-w) */
+  diffMode: "unified" | "split";
+  diffWordHighlight: boolean;
+  diffIgnoreWhitespace: boolean;
+  setDiffMode: (mode: "unified" | "split") => void;
+  setDiffWordHighlight: (on: boolean) => void;
+  setDiffIgnoreWhitespace: (on: boolean) => Promise<void>;
+  /** 克隆仓库弹窗显隐 */
+  cloneDialog: boolean;
+  openCloneDialog: () => void;
+  closeCloneDialog: () => void;
+  /** 从 URL 克隆并打开仓库；失败返回错误文案，成功返回 null */
+  cloneRepo: (url: string, dest: string) => Promise<string | null>;
+  /** 选择本地目录并初始化为 Git 仓库（git init）后打开 */
+  pickAndInitRepo: () => Promise<boolean>;
+  /** 应用工作区局部 patch（Hunk / 行级暂存、取消暂存、丢弃） */
+  applyWorktreePatch: (
+    patch: string,
+    cached: boolean,
+    reverse: boolean,
+    toastText?: string,
+  ) => Promise<boolean>;
+  /** 将忽略规则追加到 .gitignore */
+  addToGitignore: (patterns: string[]) => Promise<void>;
+  /** 用外部程序打开任意目录（如侧栏工作树） */
+  openPathWith: (path: string, target: OpenTarget) => Promise<void>;
+  /** 在系统文件管理器中定位并选中仓库内某个文件 */
+  revealFile: (path: string) => Promise<void>;
+  /** 用指定外部程序打开仓库内某个文件 */
+  openWorktreeFileWith: (path: string, target: OpenTarget) => Promise<void>;
+  /** 用系统默认编辑器打开仓库内某个文件 */
+  openInEditor: (path: string) => Promise<void>;
+  /** 任意两提交（或分支）比较：base..head */
+  compareCommits: (base: string, head: string) => Promise<void>;
+  /** 单文件历史弹窗路径（null = 关闭） */
+  fileHistoryPath: string | null;
+  openFileHistory: (path: string) => void;
+  closeFileHistory: () => void;
+  /** 按短哈希 / 引用直达定位到提交 */
+  jumpToCommitHash: (rev: string) => Promise<void>;
+  /** 交互式变基弹窗基底提交哈希（null = 关闭） */
+  interactiveRebaseOnto: string | null;
+  openInteractiveRebase: (onto: string) => void;
+  closeInteractiveRebase: () => void;
+  runInteractiveRebase: (onto: string, items: RebaseTodoItem[]) => Promise<string | null>;
+  /** Reflog「后悔药」弹窗显隐 */
+  reflogOpen: boolean;
+  openReflog: () => void;
+  closeReflog: () => void;
+  /** 标签 CRUD */
+  deleteTagFlow: (name: string) => void;
+  deleteRemoteTagFlow: (remote: string, name: string) => void;
+  pushTagFlow: (remote: string, name: string) => Promise<void>;
+  pushAllTagsFlow: (remote: string) => Promise<void>;
+  /** 远程 CRUD */
+  remoteDialogOpen: boolean;
+  openRemoteDialog: () => void;
+  closeRemoteDialog: () => void;
+  addRemote: (name: string, url: string) => Promise<string | null>;
+  editRemoteUrlFlow: (name: string) => Promise<void>;
+  renameRemoteFlow: (name: string) => void;
+  removeRemoteFlow: (name: string) => void;
+  /** 命令面板（Ctrl+K） */
+  commandPaletteOpen: boolean;
+  openCommandPalette: () => void;
+  closeCommandPalette: () => void;
+  toggleCommandPalette: () => void;
+  /** 多仓库标签页 + 每页保留的草稿与滚动位置 */
+  openTabs: RepoTabEntry[];
+  tabSnapshots: Record<string, RepoTabSnapshot>;
+  commitDraft: string;
+  commitAmend: boolean;
+  setCommitDraft: (text: string) => void;
+  setCommitAmend: (on: boolean) => void;
+  graphScrollTop: number;
+  setGraphScrollTop: (top: number) => void;
+  switchTab: (path: string) => Promise<void>;
+  closeTab: (path: string) => Promise<void>;
   hydrate: () => Promise<void>;
   openRepo: (path: string) => Promise<boolean>;
   /** 弹系统目录选择器，选定即打开（欢迎页与工具栏仓库切换器共用）；取消返回 false */
   pickAndOpenRepo: () => Promise<boolean>;
   removeRecent: (path: string) => Promise<void>;
+  /** 设置并持久化外部打开仓库的默认程序 */
+  setDefaultOpenTarget: (target: OpenTarget) => Promise<void>;
+  /** 用指定外部程序打开当前仓库目录 */
+  openRepoWith: (target: OpenTarget) => Promise<void>;
   closeRepo: () => void;
   loadMore: () => Promise<void>;
   refresh: () => Promise<void>;
@@ -712,6 +818,38 @@ async function withRefreshGate(
   }
 }
 
+const DIFF_PREFS_KEY = "fumigit.diff-prefs";
+function loadDiffPrefs(): {
+  diffMode: "unified" | "split";
+  diffWordHighlight: boolean;
+  diffIgnoreWhitespace: boolean;
+} {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DIFF_PREFS_KEY) ?? "{}");
+    return {
+      diffMode: raw?.diffMode === "split" ? "split" : "unified",
+      diffWordHighlight: typeof raw?.diffWordHighlight === "boolean" ? raw.diffWordHighlight : true,
+      diffIgnoreWhitespace:
+        typeof raw?.diffIgnoreWhitespace === "boolean" ? raw.diffIgnoreWhitespace : false,
+    };
+  } catch {
+    return { diffMode: "unified", diffWordHighlight: true, diffIgnoreWhitespace: false };
+  }
+}
+function saveDiffPrefs(p: {
+  diffMode: "unified" | "split";
+  diffWordHighlight: boolean;
+  diffIgnoreWhitespace: boolean;
+}) {
+  try {
+    localStorage.setItem(DIFF_PREFS_KEY, JSON.stringify(p));
+  } catch {
+    // 忽略持久化失败
+  }
+}
+
+const initialDiffPrefs = loadDiffPrefs();
+
 export const useRepo = create<RepoState>((set, get) => ({
   config: null,
   meta: null,
@@ -728,6 +866,20 @@ export const useRepo = create<RepoState>((set, get) => ({
   workStaged: false,
   workDiff: null,
   workDiffLoading: false,
+  diffMode: initialDiffPrefs.diffMode,
+  diffWordHighlight: initialDiffPrefs.diffWordHighlight,
+  diffIgnoreWhitespace: initialDiffPrefs.diffIgnoreWhitespace,
+  cloneDialog: false,
+  fileHistoryPath: null,
+  interactiveRebaseOnto: null,
+  reflogOpen: false,
+  remoteDialogOpen: false,
+  commandPaletteOpen: false,
+  openTabs: [],
+  tabSnapshots: {},
+  commitDraft: "",
+  commitAmend: false,
+  graphScrollTop: 0,
   scrollToId: null,
   scrollNonce: 0,
   status: null,
@@ -1316,23 +1468,279 @@ export const useRepo = create<RepoState>((set, get) => ({
       set({ conflictView: null, conflictDialogOpen: false, conflictChoices: {} });
   },
 
-  // ── 工单 08：与 HEAD 比较 ─────────────────────────────────────────────────
+  // ── 工单 08：与 HEAD / 任意两提交比较 ─────────────────────────────────────
 
-  compareWithHead: async (commitId) => {
+  compareCommits: async (base, head) => {
     set({
       mainTab: "history",
       // 清掉 stash 查看：右栏优先级里 stash 高于比较模式，留着会把比较面板整个挡住（点了像没反应）
       stashView: null,
-      compare: { base: "HEAD", head: commitId, data: null, loading: true },
+      compare: { base, head, data: null, loading: true },
     });
     try {
-      const data = await ipc.getCompare("HEAD", commitId);
-      if (get().compare?.head === commitId) {
-        set({ compare: { base: "HEAD", head: commitId, data, loading: false } });
+      const iw = get().diffIgnoreWhitespace;
+      const data = iw ? await ipc.getCompare(base, head, true) : await ipc.getCompare(base, head);
+      if (get().compare?.base === base && get().compare?.head === head) {
+        set({ compare: { base, head, data, loading: false } });
       }
     } catch (e) {
-      if (get().compare?.head === commitId) set({ compare: null });
+      if (get().compare?.base === base && get().compare?.head === head) set({ compare: null });
       get().pushToast("err", await errText(e));
+    }
+  },
+
+  compareWithHead: async (commitId) => {
+    await get().compareCommits("HEAD", commitId);
+  },
+
+  openFileHistory: (path) => set({ fileHistoryPath: path }),
+  closeFileHistory: () => set({ fileHistoryPath: null }),
+
+  jumpToCommitHash: async (rev) => {
+    const q = rev.trim();
+    if (!q) return;
+    try {
+      const hash = await ipc.resolveCommitHash(q);
+      await get().selectRefTip(hash);
+    } catch (e) {
+      get().pushToast("err", await errText(e));
+    }
+  },
+
+  openInteractiveRebase: (onto) => {
+    if (get().status?.operation) {
+      get().pushToast("err", "当前有未完成的操作，请先继续或中止后再变基");
+      return;
+    }
+    if (!get().currentBranch()) {
+      get().pushToast("err", "分离 HEAD：请先「从此处新建分支」，再交互式变基");
+      return;
+    }
+    set({ interactiveRebaseOnto: onto });
+  },
+
+  closeInteractiveRebase: () => set({ interactiveRebaseOnto: null }),
+
+  runInteractiveRebase: async (onto, items) => {
+    const dirty = await dirtyFiles();
+    if (dirty.length > 0) {
+      return `工作区有 ${dirty.length} 个未提交文件，请先提交、丢弃或贮藏后再执行交互式变基`;
+    }
+    try {
+      const msg = await ipc.interactiveRebase(onto, items);
+      markWrite(set);
+      set({ interactiveRebaseOnto: null });
+      await get().refresh();
+      const st = get().status;
+      if (st?.operation === "rebase") {
+        get().pushToast(
+          "err",
+          `交互式变基产生冲突：${st.unmerged.length} 个冲突文件，解决后继续或中止。`,
+        );
+      } else {
+        get().pushToast("ok", msg);
+      }
+      return null;
+    } catch (e) {
+      return await errText(e);
+    }
+  },
+
+  openReflog: () => set({ reflogOpen: true }),
+  closeReflog: () => set({ reflogOpen: false }),
+
+  // ── 标签 CRUD ───────────────────────────────────────────────────────────────
+
+  deleteTagFlow: (name) => {
+    get().openDialog({
+      title: `删除本地标签 ${name}`,
+      message: "只删除本地标签引用，不影响已有提交，也不影响远程标签。",
+      actions: [
+        {
+          label: "删除标签",
+          kind: "danger",
+          run: () => {
+            void runWrite(set, get, `删除标签 ${name}…`, `已删除本地标签 ${name}`, async () => {
+              await ipc.deleteTag(name);
+            });
+          },
+        },
+      ],
+    });
+  },
+
+  deleteRemoteTagFlow: (remote, name) => {
+    get().openDialog({
+      title: `删除远程标签 ${remote}/${name}`,
+      message: `将从远程 ${remote} 删除标签 ${name}，该操作对所有协作者可见。`,
+      actions: [
+        {
+          label: "删除远程标签",
+          kind: "danger",
+          run: () => {
+            void runWrite(
+              set,
+              get,
+              `删除远程标签 ${name}…`,
+              `已从 ${remote} 删除远程标签 ${name}`,
+              async () => {
+                await ipc.deleteRemoteTag(remote, name);
+              },
+            );
+          },
+        },
+      ],
+    });
+  },
+
+  pushTagFlow: async (remote, name) => {
+    await runWrite(set, get, `推送标签 ${name} 到 ${remote}…`, `已推送标签 ${name} 到 ${remote}`, async () => {
+      await ipc.pushTag(remote, name);
+    });
+  },
+
+  pushAllTagsFlow: async (remote) => {
+    await runWrite(set, get, `推送全部标签到 ${remote}…`, `已推送全部标签到 ${remote}`, async () => {
+      await ipc.pushAllTags(remote);
+    });
+  },
+
+  // ── 远程 CRUD ───────────────────────────────────────────────────────────────
+
+  openRemoteDialog: () => set({ remoteDialogOpen: true }),
+  closeRemoteDialog: () => set({ remoteDialogOpen: false }),
+
+  addRemote: async (name, url) => {
+    try {
+      await ipc.addRemote(name, url);
+      markWrite(set);
+      set({ remoteDialogOpen: false });
+      await get().refresh();
+      get().pushToast("ok", `已添加远程 ${name}`);
+      return null;
+    } catch (e) {
+      return await errText(e);
+    }
+  },
+
+  editRemoteUrlFlow: async (name) => {
+    let initial = "";
+    try {
+      initial = await ipc.remoteUrl(name);
+    } catch {
+      initial = "";
+    }
+    get().openDialog({
+      title: `修改远程 ${name} 的地址`,
+      message: "更新该远程的 fetch / push 地址（git remote set-url）。",
+      input: {
+        initial,
+        placeholder: "https://github.com/user/repo.git",
+        validate: (v) => (!v.trim() ? "远程地址不能为空" : null),
+      },
+      actions: [
+        {
+          label: "保存",
+          kind: "primary",
+          run: async (val) => {
+            try {
+              await ipc.setRemoteUrl(name, val.trim());
+              markWrite(set);
+              await get().refresh();
+              get().pushToast("ok", `已更新远程 ${name} 的地址`);
+            } catch (e) {
+              return await errText(e);
+            }
+          },
+        },
+      ],
+    });
+  },
+
+  renameRemoteFlow: (name) => {
+    get().openDialog({
+      title: `重命名远程 ${name}`,
+      input: {
+        initial: name,
+        placeholder: "新远程名（如 upstream）",
+        validate: (v) => {
+          const s = v.trim();
+          if (!s) return "远程名不能为空";
+          if (s.startsWith("-") || /\s/.test(s)) return "远程名不能含空白或以 - 开头";
+          return null;
+        },
+      },
+      actions: [
+        {
+          label: "重命名",
+          kind: "primary",
+          run: async (val) => {
+            const next = val.trim();
+            if (next === name) return false;
+            try {
+              await ipc.renameRemote(name, next);
+              markWrite(set);
+              await get().refresh();
+              get().pushToast("ok", `已将远程 ${name} 重命名为 ${next}`);
+            } catch (e) {
+              return await errText(e);
+            }
+          },
+        },
+      ],
+    });
+  },
+
+  removeRemoteFlow: (name) => {
+    get().openDialog({
+      title: `删除远程 ${name}`,
+      message: `将移除本地对远程 ${name} 的配置与跟踪引用（不会影响远端服务器上的仓库）。`,
+      actions: [
+        {
+          label: "删除远程",
+          kind: "danger",
+          run: () => {
+            void runWrite(set, get, `删除远程 ${name}…`, `已删除远程 ${name}`, async () => {
+              await ipc.removeRemote(name);
+            });
+          },
+        },
+      ],
+    });
+  },
+
+  // ── 命令面板（Ctrl+K） ──────────────────────────────────────────────────────
+
+  openCommandPalette: () => set({ commandPaletteOpen: true }),
+  closeCommandPalette: () => set({ commandPaletteOpen: false }),
+  toggleCommandPalette: () => set((s) => ({ commandPaletteOpen: !s.commandPaletteOpen })),
+
+  // ── 多仓库标签页 ────────────────────────────────────────────────────────────
+
+  setCommitDraft: (text) => set({ commitDraft: text }),
+  setCommitAmend: (on) => set({ commitAmend: on }),
+  setGraphScrollTop: (top) => set({ graphScrollTop: top }),
+
+  switchTab: async (path) => {
+    if (get().meta?.path === path) return;
+    await get().openRepo(path);
+  },
+
+  closeTab: async (path) => {
+    const { openTabs, tabSnapshots, meta } = get();
+    const idx = openTabs.findIndex((t) => t.path === path);
+    if (idx < 0) return;
+    const nextTabs = openTabs.filter((t) => t.path !== path);
+    const nextSnapshots = { ...tabSnapshots };
+    delete nextSnapshots[path];
+    set({ openTabs: nextTabs, tabSnapshots: nextSnapshots });
+    if (meta?.path === path) {
+      if (nextTabs.length === 0) {
+        get().closeRepo();
+      } else {
+        const nextActive = nextTabs[Math.min(idx, nextTabs.length - 1)];
+        await get().openRepo(nextActive.path);
+      }
     }
   },
 
@@ -1598,11 +2006,115 @@ export const useRepo = create<RepoState>((set, get) => ({
 
   openRepo: async (path) => {
     try {
+      const prev = get();
+      // 切换前先快照当前仓库的 UI 状态（筛选 / 滚动位置 / 提交草稿 / 选中态）
+      const nextSnapshots = { ...prev.tabSnapshots };
+      if (prev.meta && prev.meta.path !== path) {
+        nextSnapshots[prev.meta.path] = {
+          mainTab: prev.mainTab,
+          filter: prev.filter,
+          logFilter: { ...prev.logFilter },
+          selectedId: prev.selectedId,
+          openFiles: [...prev.openFiles],
+          detailFile: prev.detailFile,
+          workFile: prev.workFile,
+          workStaged: prev.workStaged,
+          commitDraft: prev.commitDraft,
+          commitAmend: prev.commitAmend,
+          graphScrollTop: prev.graphScrollTop,
+        };
+      }
+
       const meta = await ipc.openRepo(path);
       // 生成中的 AI 请求属于上一个仓库：切换时必须失效，否则它的流会写进新仓库的提交框
       useAi.getState().reset();
+      const restored = nextSnapshots[meta.path];
+      const existingIdx = prev.openTabs.findIndex((t) => t.path === meta.path);
+      const nextTabs =
+        existingIdx >= 0
+          ? prev.openTabs.map((t, i) =>
+              i === existingIdx ? { path: meta.path, name: meta.name, branch: meta.branch } : t,
+            )
+          : [...prev.openTabs, { path: meta.path, name: meta.name, branch: meta.branch }];
+
       set({
         meta,
+        openTabs: nextTabs,
+        tabSnapshots: nextSnapshots,
+        commits: [],
+        logDone: false,
+        mainTab: restored?.mainTab ?? "changes",
+        selectedId: restored?.selectedId ?? null,
+        detail: null,
+        openFiles: restored?.openFiles ?? [],
+        detailFile: restored?.detailFile ?? null,
+        workFile: restored?.workFile ?? null,
+        workStaged: restored?.workStaged ?? false,
+        workDiff: null,
+        workDiffLoading: false,
+        commitDraft: restored?.commitDraft ?? "",
+        commitAmend: restored?.commitAmend ?? false,
+        graphScrollTop: restored?.graphScrollTop ?? 0,
+        status: null,
+        summary: null,
+        remotes: [],
+        filter: restored?.filter ?? "",
+        logFilter: restored ? { ...restored.logFilter } : { ...EMPTY_LOG_FILTER },
+        identity: null,
+        authorStats: [],
+        loadingMore: false,
+        dialog: null,
+        stashes: [],
+        worktrees: [],
+        worktreeDialog: null,
+        stashView: null,
+        conflictView: null,
+        conflictChoices: {},
+        conflictSuggestions: {},
+        conflictAi: { path: null, loading: false, batch: null, failures: [] },
+        conflictDialogOpen: false,
+        compare: null,
+        fileHistoryPath: null,
+        interactiveRebaseOnto: null,
+        reflogOpen: false,
+        // 换仓库即清抑制窗口：上一个仓库的写操作绝不能压掉新仓库的第一轮 watcher 刷新
+        lastWriteAt: 0,
+      });
+      await get().refresh();
+      // 若恢复了选中提交，顺带拉取其详情
+      if (restored?.selectedId) {
+        void get().select(restored.selectedId);
+      }
+      // 刷新最近列表
+      set({ config: await ipc.getConfig() });
+      return true;
+    } catch (e) {
+      get().pushToast("err", await errText(e));
+      return false;
+    }
+  },
+
+  pickAndOpenRepo: async () => {
+    const dir = await ipc.pickDirectory();
+    if (!dir) return false;
+    return get().openRepo(dir);
+  },
+
+  openCloneDialog: () => set({ cloneDialog: true }),
+  closeCloneDialog: () => set({ cloneDialog: false }),
+
+  cloneRepo: async (url, dest) => {
+    try {
+      const meta = await ipc.cloneRepo(url, dest);
+      useAi.getState().reset();
+      const prevTabs = get().openTabs;
+      const nextTabs = prevTabs.some((t) => t.path === meta.path)
+        ? prevTabs
+        : [...prevTabs, { path: meta.path, name: meta.name, branch: meta.branch }];
+      set({
+        meta,
+        openTabs: nextTabs,
+        cloneDialog: false,
         commits: [],
         logDone: false,
         selectedId: null,
@@ -1632,12 +2144,64 @@ export const useRepo = create<RepoState>((set, get) => ({
         conflictAi: { path: null, loading: false, batch: null, failures: [] },
         conflictDialogOpen: false,
         compare: null,
-        // 换仓库即清抑制窗口：上一个仓库的写操作绝不能压掉新仓库的第一轮 watcher 刷新
         lastWriteAt: 0,
       });
       await get().refresh();
-      // 刷新最近列表
       set({ config: await ipc.getConfig() });
+      get().pushToast("ok", `已克隆并打开 ${meta.name}`);
+      return null;
+    } catch (e) {
+      return await errText(e);
+    }
+  },
+
+  pickAndInitRepo: async () => {
+    const dir = await ipc.pickDirectory("选择要初始化为 Git 仓库的目录");
+    if (!dir) return false;
+    try {
+      const meta = await ipc.initRepo(dir);
+      useAi.getState().reset();
+      const prevTabs = get().openTabs;
+      const nextTabs = prevTabs.some((t) => t.path === meta.path)
+        ? prevTabs
+        : [...prevTabs, { path: meta.path, name: meta.name, branch: meta.branch }];
+      set({
+        meta,
+        openTabs: nextTabs,
+        commits: [],
+        logDone: false,
+        selectedId: null,
+        detail: null,
+        openFiles: [],
+        detailFile: null,
+        workFile: null,
+        workStaged: false,
+        workDiff: null,
+        workDiffLoading: false,
+        status: null,
+        summary: null,
+        remotes: [],
+        filter: "",
+        logFilter: { ...EMPTY_LOG_FILTER },
+        identity: null,
+        authorStats: [],
+        loadingMore: false,
+        dialog: null,
+        stashes: [],
+        worktrees: [],
+        worktreeDialog: null,
+        stashView: null,
+        conflictView: null,
+        conflictChoices: {},
+        conflictSuggestions: {},
+        conflictAi: { path: null, loading: false, batch: null, failures: [] },
+        conflictDialogOpen: false,
+        compare: null,
+        lastWriteAt: 0,
+      });
+      await get().refresh();
+      set({ config: await ipc.getConfig() });
+      get().pushToast("ok", `已初始化 Git 仓库 ${meta.name}`);
       return true;
     } catch (e) {
       get().pushToast("err", await errText(e));
@@ -1645,10 +2209,125 @@ export const useRepo = create<RepoState>((set, get) => ({
     }
   },
 
-  pickAndOpenRepo: async () => {
-    const dir = await ipc.pickDirectory();
-    if (!dir) return false;
-    return get().openRepo(dir);
+  setDiffMode: (mode) => {
+    set({ diffMode: mode });
+    saveDiffPrefs({
+      diffMode: mode,
+      diffWordHighlight: get().diffWordHighlight,
+      diffIgnoreWhitespace: get().diffIgnoreWhitespace,
+    });
+  },
+
+  setDiffWordHighlight: (on) => {
+    set({ diffWordHighlight: on });
+    saveDiffPrefs({
+      diffMode: get().diffMode,
+      diffWordHighlight: on,
+      diffIgnoreWhitespace: get().diffIgnoreWhitespace,
+    });
+  },
+
+  setDiffIgnoreWhitespace: async (on) => {
+    set({ diffIgnoreWhitespace: on });
+    saveDiffPrefs({
+      diffMode: get().diffMode,
+      diffWordHighlight: get().diffWordHighlight,
+      diffIgnoreWhitespace: on,
+    });
+    // 重新拉取当前正在展示的 diff（工作区 / 提交详情 / 比较）
+    const { workFile, workStaged, selectedId, compare } = get();
+    if (workFile) {
+      void get().reloadWorkDiff(workFile, workStaged);
+    }
+    if (selectedId) {
+      try {
+        const detail = await ipc.getCommitDetail(selectedId, on);
+        if (get().selectedId === selectedId) set({ detail });
+      } catch {
+        // 静默忽略
+      }
+    }
+    if (compare) {
+      try {
+        const data = await ipc.getCompare(compare.base, compare.head, on);
+        if (get().compare?.head === compare.head) {
+          set({ compare: { ...compare, data, loading: false } });
+        }
+      } catch {
+        // 静默忽略
+      }
+    }
+  },
+
+  applyWorktreePatch: async (patch, cached, reverse, toastText) => {
+    try {
+      await ipc.applyPatch(patch, cached, reverse);
+      markWrite(set);
+      const status = await ipc.getStatus();
+      set({ status });
+      const { workFile, workStaged } = get();
+      if (workFile) {
+        const list = workStaged ? status.staged : status.unstaged;
+        if (list.some((f) => f.path === workFile)) {
+          await get().reloadWorkDiff(workFile, workStaged);
+        } else {
+          set({ workFile: null, workDiff: null, workDiffLoading: false });
+        }
+      }
+      if (toastText) get().pushToast("ok", toastText);
+      return true;
+    } catch (e) {
+      get().pushToast("err", await errText(e));
+      return false;
+    }
+  },
+
+  addToGitignore: async (patterns) => {
+    try {
+      await ipc.addToGitignore(patterns);
+      markWrite(set);
+      await get().refreshLight();
+      get().pushToast(
+        "ok",
+        patterns.length === 1
+          ? `已添加到 .gitignore：${patterns[0]}`
+          : `已添加 ${patterns.length} 条规则到 .gitignore`,
+      );
+    } catch (e) {
+      get().pushToast("err", await errText(e));
+    }
+  },
+
+  openPathWith: async (path, target) => {
+    try {
+      await ipc.openPathWith(path, target);
+    } catch (e) {
+      get().pushToast("err", await errText(e));
+    }
+  },
+
+  revealFile: async (path) => {
+    try {
+      await ipc.revealFile(path);
+    } catch (e) {
+      get().pushToast("err", await errText(e));
+    }
+  },
+
+  openWorktreeFileWith: async (path, target) => {
+    try {
+      await ipc.openWorktreeFileWith(path, target);
+    } catch (e) {
+      get().pushToast("err", await errText(e));
+    }
+  },
+
+  openInEditor: async (path) => {
+    try {
+      await ipc.openInEditor(path);
+    } catch (e) {
+      get().pushToast("err", await errText(e));
+    }
   },
 
   removeRecent: async (path) => {
@@ -1656,11 +2335,35 @@ export const useRepo = create<RepoState>((set, get) => ({
     set({ config: await ipc.getConfig() });
   },
 
+  setDefaultOpenTarget: async (target) => {
+    set((s) => ({
+      config: s.config ? { ...s.config, default_open_target: target } : s.config,
+    }));
+    try {
+      await ipc.setDefaultOpenTarget(target);
+    } catch (e) {
+      get().pushToast("err", await errText(e));
+    }
+  },
+
+  openRepoWith: async (target) => {
+    try {
+      await ipc.openRepoWith(target);
+    } catch (e) {
+      get().pushToast("err", await errText(e));
+    }
+  },
+
   closeRepo: () => {
     // 关仓库同样让 AI 请求失效（生成中的流不该在欢迎页后台继续跑）
     useAi.getState().reset();
     set({
       meta: null,
+      openTabs: [],
+      tabSnapshots: {},
+      commitDraft: "",
+      commitAmend: false,
+      graphScrollTop: 0,
       commits: [],
       selectedId: null,
       detail: null,
@@ -1751,7 +2454,8 @@ export const useRepo = create<RepoState>((set, get) => ({
     }
     set({ selectedId: id, detailLoading: true });
     try {
-      const detail = await ipc.getCommitDetail(id);
+      const iw = get().diffIgnoreWhitespace;
+      const detail = iw ? await ipc.getCommitDetail(id, true) : await ipc.getCommitDetail(id);
       // 换提交后文件 tab 清空，点击文件才展开 diff
       if (get().selectedId === id) set({ detail, detailLoading: false, openFiles: [], detailFile: null });
     } catch (e) {
@@ -1798,7 +2502,10 @@ export const useRepo = create<RepoState>((set, get) => ({
   reloadWorkDiff: async (path, staged) => {
     set({ workFile: path, workStaged: staged, workDiff: null, workDiffLoading: true });
     try {
-      const patch = await ipc.getWorktreeDiff(staged, path);
+      const iw = get().diffIgnoreWhitespace;
+      const patch = iw
+        ? await ipc.getWorktreeDiff(staged, path, true)
+        : await ipc.getWorktreeDiff(staged, path);
       if (get().workFile === path && get().workStaged === staged)
         set({ workDiff: patch ?? null, workDiffLoading: false });
     } catch (e) {

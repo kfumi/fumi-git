@@ -43,11 +43,66 @@ function StatusBadge({ s }: { s: string }) {
   );
 }
 
+/** 提取文件扩展名（不含点）；无扩展名或以点开头的隐藏文件返回 null */
+function fileExtension(path: string): string | null {
+  const base = path.split(/[\\/]/).pop() ?? "";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return null;
+  return base.slice(dot + 1);
+}
+
+/** 工作区 / 提交详情文件右键共用的外部打开、定位与文件历史条目 */
+function fileExternalItems(
+  path: string,
+  canOpen: boolean,
+  a: {
+    reveal: (p: string) => void;
+    openWith: (p: string, target: "vscode" | "cursor") => void;
+    openDefault: (p: string) => void;
+    fileHistory?: (p: string) => void;
+    copy: (text: string, label: string) => void;
+  },
+): MenuItem[] {
+  const items: MenuItem[] = [
+    {
+      label: "在资源管理器中定位",
+      disabled: !canOpen,
+      onSelect: () => a.reveal(path),
+    },
+    {
+      label: "用外部编辑器打开",
+      disabled: !canOpen,
+      submenu: [
+        { label: "VS Code", onSelect: () => a.openWith(path, "vscode") },
+        { label: "Cursor", onSelect: () => a.openWith(path, "cursor") },
+        { label: "系统默认程序", onSelect: () => a.openDefault(path) },
+      ],
+    },
+  ];
+  if (a.fileHistory) {
+    items.push({
+      label: "查看此文件历史",
+      onSelect: () => a.fileHistory!(path),
+    });
+  }
+  items.push({
+    label: "复制文件路径",
+    onSelect: () => a.copy(path, "文件路径"),
+  });
+  return items;
+}
+
 export function CommitDetailPanel() {
   const detail = useRepo((s) => s.detail);
   const detailLoading = useRepo((s) => s.detailLoading);
   const detailFile = useRepo((s) => s.detailFile);
   const openDetailFile = useRepo((s) => s.openDetailFile);
+  const revealFile = useRepo((s) => s.revealFile);
+  const openWorktreeFileWith = useRepo((s) => s.openWorktreeFileWith);
+  const openInEditor = useRepo((s) => s.openInEditor);
+  const openFileHistory = useRepo((s) => s.openFileHistory);
+  const copyText = useRepo((s) => s.copyText);
+  const [fileMenu, setFileMenu] = useState<{ x: number; y: number; file: FileStat } | null>(null);
   if (!detail)
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 bg-panel text-faint">
@@ -128,9 +183,27 @@ export function CommitDetailPanel() {
             file={f}
             active={f.path === detailFile}
             onClick={() => openDetailFile(f.path)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setFileMenu({ x: e.clientX, y: e.clientY, file: f });
+            }}
           />
         ))}
       </div>
+      {fileMenu && (
+        <ContextMenu
+          x={fileMenu.x}
+          y={fileMenu.y}
+          items={fileExternalItems(fileMenu.file.path, fileMenu.file.status !== "D", {
+            reveal: (p) => void revealFile(p),
+            openWith: (p, t) => void openWorktreeFileWith(p, t),
+            openDefault: (p) => void openInEditor(p),
+            fileHistory: (p) => openFileHistory(p),
+            copy: (text, label) => void copyText(text, label),
+          })}
+          onClose={() => setFileMenu(null)}
+        />
+      )}
     </div>
   );
 }
@@ -139,14 +212,17 @@ export function FileRow({
   file,
   active,
   onClick,
+  onContextMenu,
 }: {
   file: FileStat;
   active: boolean;
   onClick?: () => void;
+  onContextMenu?: (e: React.MouseEvent) => void;
 }) {
   return (
     <div
       onClick={onClick}
+      onContextMenu={onContextMenu}
       className={
         "relative flex h-8 items-center gap-2 border-b border-brd-soft px-3 text-xs transition-colors last:border-b-0 " +
         (onClick ? "cursor-pointer " : "") +
@@ -195,13 +271,21 @@ export function ChangesPanel() {
   const discardWorktreeFlow = useRepo((s) => s.discardWorktreeFlow);
   const discardStagedFlow = useRepo((s) => s.discardStagedFlow);
   const discardAllFlow = useRepo((s) => s.discardAllFlow);
+  const addToGitignore = useRepo((s) => s.addToGitignore);
+  const revealFile = useRepo((s) => s.revealFile);
+  const openWorktreeFileWith = useRepo((s) => s.openWorktreeFileWith);
+  const openInEditor = useRepo((s) => s.openInEditor);
+  const openFileHistory = useRepo((s) => s.openFileHistory);
+  const copyText = useRepo((s) => s.copyText);
   const openConflict = useRepo((s) => s.openConflict);
   const markResolvedFlow = useRepo((s) => s.markResolvedFlow);
   const conflictPath = useRepo((s) => s.conflictView?.path ?? null);
-  const [message, setMessage] = useState("");
+  // 提交草稿与 amend 存在 repo store 中：多仓库标签页切换时各自保留草稿
+  const message = useRepo((s) => s.commitDraft);
+  const setMessage = useRepo((s) => s.setCommitDraft);
+  const amend = useRepo((s) => s.commitAmend);
+  const setAmend = useRepo((s) => s.setCommitAmend);
   const [submitting, setSubmitting] = useState(false);
-  // 修正上一次提交（--amend）：勾选时若无输入则预填 HEAD 原信息；提交后自动复位
-  const [amend, setAmend] = useState(false);
   // AI 生成：流式状态在 ai store，草稿快照留在组件里（它只对本次生成有意义）
   const aiConfig = useAi((s) => s.config);
   const aiStatus = useAi((s) => s.status);
@@ -327,6 +411,16 @@ export function ChangesPanel() {
             setSelected(null);
           },
         });
+        if (files.every((f) => f.status === "A")) {
+          items.push({
+            label: `添加到 .gitignore（${n}）`,
+            onSelect: () => {
+              void addToGitignore(files.map((f) => f.path));
+              setSelected(null);
+            },
+          });
+        }
+        items.push({ kind: "separator" });
         items.push({
           label: `丢弃所选（${n}）…`,
           danger: true,
@@ -338,21 +432,60 @@ export function ChangesPanel() {
       }
       return items;
     }
+
+    const external = fileExternalItems(file.path, file.status !== "D", {
+      reveal: (p) => void revealFile(p),
+      openWith: (p, t) => void openWorktreeFileWith(p, t),
+      openDefault: (p) => void openInEditor(p),
+      fileHistory: file.status === "A" && group === "unstaged" ? undefined : (p) => openFileHistory(p),
+      copy: (text, label) => void copyText(text, label),
+    });
+
     if (group === "staged") {
-      return file.status === "A"
-        ? [{ label: "丢弃新增文件…", danger: true, onSelect: () => discardStagedFlow([file]) }]
-        : [
-            {
+      return [
+        ...external,
+        { kind: "separator" },
+        file.status === "A"
+          ? { label: "丢弃新增文件…", danger: true, onSelect: () => discardStagedFlow([file]) }
+          : {
               label: "丢弃改动（含暂存状态）…",
               danger: true,
               onSelect: () => discardStagedFlow([file]),
             },
-          ];
+      ];
     }
-    // 未暂存组：状态 'A' = 未跟踪文件
-    return file.status === "A"
-      ? [{ label: "删除文件…", danger: true, onSelect: () => discardWorktreeFlow([file]) }]
-      : [{ label: "丢弃改动…", danger: true, onSelect: () => discardWorktreeFlow([file]) }];
+
+    // 未暂存组：状态 'A' = 未跟踪文件（提供「添加到 .gitignore」）
+    if (file.status === "A") {
+      const ext = fileExtension(file.path);
+      const ignoreItems: MenuItem[] = [
+        {
+          label: `忽略此文件`,
+          hint: file.path.split(/[\\/]/).pop(),
+          onSelect: () => void addToGitignore([file.path]),
+        },
+      ];
+      if (ext) {
+        ignoreItems.push({
+          label: `忽略同扩展名`,
+          hint: `*.${ext}`,
+          onSelect: () => void addToGitignore([`*.${ext}`]),
+        });
+      }
+      return [
+        ...external,
+        { kind: "separator" },
+        { label: "添加到 .gitignore", submenu: ignoreItems },
+        { kind: "separator" },
+        { label: "删除文件…", danger: true, onSelect: () => discardWorktreeFlow([file]) },
+      ];
+    }
+
+    return [
+      ...external,
+      { kind: "separator" },
+      { label: "丢弃改动…", danger: true, onSelect: () => discardWorktreeFlow([file]) },
+    ];
   };
 
   useEffect(() => {
@@ -392,8 +525,8 @@ export function ChangesPanel() {
     setDraftBeforeAi(snapshot);
     setMessage("");
     const outcome = await aiGenerate(amend, (text) => {
-      // 流式文本直接追加到草稿；用函数式更新避免闭包拿到旧值
-      setMessage((prev) => prev + text);
+      // 流式文本直接追加到草稿（从 store 读取最新值避免闭包陈旧）
+      setMessage(useRepo.getState().commitDraft + text);
     });
     // 用户主动停止：保留已生成的部分，撤销入口仍在（否则「停止」等于白等）
     if (outcome === "cancelled") return;

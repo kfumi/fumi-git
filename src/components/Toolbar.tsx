@@ -6,8 +6,10 @@ import {
   ArrowUp,
   ArrowUpFromLine,
   ChevronDown,
+  Command,
   Download,
   GitBranch,
+  History,
   LoaderCircle,
   Monitor,
   Moon,
@@ -19,6 +21,7 @@ import {
 } from "lucide-react";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { FilterBar } from "./FilterBar";
+import { OpenTargetButton } from "./OpenTargetButton";
 import {
   DETACHED_HINT,
   detachedHead,
@@ -48,9 +51,17 @@ export function Toolbar() {
   const summary = useRepo((s) => s.summary);
   const openRepo = useRepo((s) => s.openRepo);
   const pickAndOpenRepo = useRepo((s) => s.pickAndOpenRepo);
+  const openCloneDialog = useRepo((s) => s.openCloneDialog);
+  const pickAndInitRepo = useRepo((s) => s.pickAndInitRepo);
   const closeRepo = useRepo((s) => s.closeRepo);
   const filter = useRepo((s) => s.filter);
   const setFilter = useRepo((s) => s.setFilter);
+  const logFilter = useRepo((s) => s.logFilter);
+  const setLogFilter = useRepo((s) => s.setLogFilter);
+  const jumpToCommitHash = useRepo((s) => s.jumpToCommitHash);
+  const openReflog = useRepo((s) => s.openReflog);
+  const openCommandPalette = useRepo((s) => s.openCommandPalette);
+  const setMainTab = useRepo((s) => s.setMainTab);
   const remote = useRepo((s) => s.remote);
   const remotes = useRepo((s) => s.remotes);
   const refs = useRepo((s) => s.refs);
@@ -77,6 +88,11 @@ export function Toolbar() {
   const { mode, setMode } = useTheme();
   const [busy, setBusy] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  // 搜索模式：当前页前端过滤 / 全量信息 (--grep) / 代码内容 (-S pickaxe) / 哈希直达
+  type SearchMode = "local" | "grep" | "pickaxe" | "hash";
+  const [searchMode, setSearchMode] = useState<SearchMode>("local");
+  const [searchDraft, setSearchDraft] = useState("");
+  const [searchModeMenu, setSearchModeMenu] = useState<{ x: number; y: number } | null>(null);
   // 推送下拉：{ 锚点 }，菜单挂在 caret 按钮下方
   const [pushMenu, setPushMenu] = useState<{ x: number; y: number } | null>(null);
   // 仓库切换下拉：同样挂在仓库名按钮下方
@@ -108,6 +124,8 @@ export function Toolbar() {
       {
         openRepo: (path) => void openRepo(path),
         pickAndOpenRepo: () => void pickAndOpenRepo(),
+        openCloneDialog,
+        pickAndInitRepo: () => void pickAndInitRepo(),
         closeRepo,
         copyRemoteUrl: (remote) => void copyRemoteUrl(remote),
       },
@@ -414,29 +432,153 @@ export function Toolbar() {
           抓取
         </button>
       </div>
-      {/* 图谱筛选与搜索同排：搜索过滤「已加载的」，筛选改「加载什么」 */}
+      {/* 图谱筛选与搜索同排：支持当前页即时过滤 + 全量提交信息 / 代码内容(-S) / 哈希直达 */}
       <div className="mx-1 h-4 w-px shrink-0 bg-brd-soft" aria-hidden />
       <FilterBar />
-      <div className="ml-auto flex h-8 min-w-[200px] max-w-[280px] flex-1 items-center gap-2 rounded-lg border border-brd bg-panel2 px-2.5 text-xs text-faint transition-all focus-within:border-accent focus-within:shadow-[0_0_0_3px_var(--accent-soft)]">
-        <Search size={12} className="shrink-0 opacity-80" aria-hidden />
-        <input
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          placeholder="搜索提交信息 / 作者…"
-          aria-label="搜索提交"
-          className="w-full bg-transparent text-ink outline-none placeholder:text-faint"
-        />
-        {filter && (
-          <button
-            className="shrink-0 text-faint transition-colors hover:text-ink"
-            aria-label="清空搜索"
-            onClick={() => setFilter("")}
+      {(() => {
+        const modeLabel: Record<SearchMode, string> = {
+          local: "当前页",
+          grep: "全量信息",
+          pickaxe: "代码内容",
+          hash: "哈希",
+        };
+        const modePlaceholder: Record<SearchMode, string> = {
+          local: "搜索提交信息 / 作者…",
+          grep: "全量搜索提交信息，回车确认…",
+          pickaxe: "搜索增删代码片段 (-S)，回车…",
+          hash: "输入提交哈希，回车直达…",
+        };
+        const serverActive = Boolean(logFilter.grep) || Boolean(logFilter.pickaxe);
+        const inputVal = searchMode === "local" ? filter : searchDraft;
+        const runServerSearch = () => {
+          const q = searchDraft.trim();
+          if (searchMode === "hash") {
+            if (q) void jumpToCommitHash(q);
+            return;
+          }
+          setMainTab("history");
+          if (searchMode === "grep") {
+            void setLogFilter({ grep: q || null, pickaxe: null });
+          } else if (searchMode === "pickaxe") {
+            void setLogFilter({ pickaxe: q || null, grep: null });
+          }
+        };
+        const clearSearch = () => {
+          if (searchMode === "local") {
+            setFilter("");
+          } else {
+            setSearchDraft("");
+            if (logFilter.grep || logFilter.pickaxe) {
+              void setLogFilter({ grep: null, pickaxe: null });
+            }
+          }
+        };
+        const selectMode = (m: SearchMode) => {
+          setSearchMode(m);
+          if (m === "local" && (logFilter.grep || logFilter.pickaxe)) {
+            void setLogFilter({ grep: null, pickaxe: null });
+          }
+        };
+        return (
+          <div
+            className={
+              "ml-auto flex h-8 min-w-[230px] max-w-[330px] flex-1 items-center gap-1.5 rounded-lg border px-2 text-xs text-faint transition-all focus-within:border-accent focus-within:shadow-[0_0_0_3px_var(--accent-soft)] " +
+              (serverActive ? "border-accent/50 bg-accent-soft/40" : "border-brd bg-panel2")
+            }
           >
-            <X size={12} aria-hidden />
-          </button>
-        )}
-      </div>
+            <button
+              type="button"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                setSearchModeMenu({ x: r.left, y: r.bottom + 4 });
+              }}
+              title="切换搜索模式"
+              className="flex h-5 shrink-0 items-center gap-0.5 rounded-[4px] border border-brd-soft bg-panel px-1.5 text-[0.625rem] font-medium text-dim transition-colors hover:border-brd-strong hover:text-ink"
+            >
+              {modeLabel[searchMode]}
+              <ChevronDown size={9} aria-hidden />
+            </button>
+            <Search size={12} className="shrink-0 opacity-75" aria-hidden />
+            <input
+              value={inputVal}
+              onChange={(e) => {
+                if (searchMode === "local") setFilter(e.target.value);
+                else setSearchDraft(e.target.value);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && searchMode !== "local") {
+                  e.preventDefault();
+                  runServerSearch();
+                }
+              }}
+              placeholder={modePlaceholder[searchMode]}
+              aria-label="搜索提交"
+              className="min-w-0 flex-1 bg-transparent text-ink outline-none placeholder:text-faint"
+            />
+            {(inputVal || serverActive) && (
+              <button
+                className="shrink-0 text-faint transition-colors hover:text-ink"
+                aria-label="清空搜索"
+                onClick={clearSearch}
+              >
+                <X size={12} aria-hidden />
+              </button>
+            )}
+            {searchModeMenu && (
+              <ContextMenu
+                x={searchModeMenu.x}
+                y={searchModeMenu.y}
+                items={[
+                  {
+                    label: "当前页过滤",
+                    hint: "即时",
+                    checked: searchMode === "local",
+                    onSelect: () => selectMode("local"),
+                  },
+                  {
+                    label: "全量提交信息",
+                    hint: "--grep",
+                    checked: searchMode === "grep",
+                    onSelect: () => selectMode("grep"),
+                  },
+                  {
+                    label: "代码变更内容",
+                    hint: "-S pickaxe",
+                    checked: searchMode === "pickaxe",
+                    onSelect: () => selectMode("pickaxe"),
+                  },
+                  {
+                    label: "提交哈希直达",
+                    hint: "rev-parse",
+                    checked: searchMode === "hash",
+                    onSelect: () => selectMode("hash"),
+                  },
+                ]}
+                onClose={() => setSearchModeMenu(null)}
+              />
+            )}
+          </div>
+        );
+      })()}
       <div className="mx-0.5 h-4 w-px shrink-0 bg-brd-soft" aria-hidden />
+      <button
+        type="button"
+        onClick={openCommandPalette}
+        title="命令面板（Ctrl+K）"
+        aria-label="命令面板（Ctrl+K）"
+        className="btn-ghost icon-btn"
+      >
+        <Command size={13} aria-hidden />
+      </button>
+      <OpenTargetButton />
+      <button
+        className="btn-ghost icon-btn"
+        title="操作记录（Reflog 后悔药）"
+        aria-label="操作记录（Reflog）"
+        onClick={openReflog}
+      >
+        <History size={13} aria-hidden />
+      </button>
       <button
         className="btn-ghost icon-btn disabled:opacity-50"
         title="刷新"

@@ -12,6 +12,7 @@ import { useAppearance, ZOOM } from "./appearance";
 import { useAi } from "./stores/ai";
 import { Sidebar } from "./components/Sidebar";
 import { Toolbar } from "./components/Toolbar";
+import { RepoTabBar } from "./components/RepoTabBar";
 import { MainArea } from "./components/MainArea";
 import { CommitDetailPanel } from "./components/StagePanel";
 import { FileDiffTabs, StashDiffView, WorkDiffView } from "./components/FileDiffTabs";
@@ -23,6 +24,12 @@ import { DialogHost } from "./components/DialogHost";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ConflictDialog } from "./components/ConflictDialog";
 import { WorktreeDialog } from "./components/WorktreeDialog";
+import { CloneDialog } from "./components/CloneDialog";
+import { FileHistoryDialog } from "./components/FileHistoryDialog";
+import { InteractiveRebaseDialog } from "./components/InteractiveRebaseDialog";
+import { ReflogDialog } from "./components/ReflogDialog";
+import { RemoteDialog } from "./components/RemoteDialog";
+import { CommandPalette } from "./components/CommandPalette";
 
 const SIDEBAR_MIN = 140;
 const SIDEBAR_MAX = 340;
@@ -69,11 +76,15 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 界面缩放快捷键（浏览器习惯）：Ctrl+= 放大 / Ctrl+- 缩小 / Ctrl+0 还原。
-  // 捕获阶段接管，防止 webview 默认行为；与 Ctrl+Enter 提交等现有快捷键无冲突。
+  // 界面缩放快捷键（Ctrl+= / Ctrl+- / Ctrl+0）与命令面板快捷键（Ctrl+K）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return;
+      if (e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        useRepo.getState().toggleCommandPalette();
+        return;
+      }
       const zoom = useAppearance.getState();
       if (e.key === "=" || e.key === "+") {
         e.preventDefault();
@@ -95,6 +106,8 @@ export default function App() {
       <>
         <ToastHost />
         <Welcome />
+        <CloneDialog />
+        <CommandPalette />
       </>
     );
   const updateSidebarW = (w: number) => {
@@ -109,6 +122,7 @@ export default function App() {
 
   return (
     <div className="flex h-full flex-col bg-bg text-ink">
+      <RepoTabBar />
       <Toolbar />
       <div className="flex min-h-0 flex-1">
         <div style={{ width: sidebarW }} className="h-full shrink-0">
@@ -134,6 +148,12 @@ export default function App() {
       <SettingsDialog />
       <ConflictDialog />
       <WorktreeDialog />
+      <CloneDialog />
+      <FileHistoryDialog />
+      <InteractiveRebaseDialog />
+      <ReflogDialog />
+      <RemoteDialog />
+      <CommandPalette />
     </div>
   );
 }

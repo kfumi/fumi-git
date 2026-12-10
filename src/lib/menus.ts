@@ -9,6 +9,7 @@
 //   03 远程分支检出/推送/抓取/删除远程分支 · 04 上游管理与推送抓取 · 05 新建标签
 //   06 检出该修订（分离 HEAD）· 07 变基 · 08 与 HEAD 比较 · 09 修改提交信息
 import type { MenuItem, MenuSeparator } from "../components/ContextMenu";
+import type { OpenTarget } from "./types";
 import { splitRemoteRef } from "./refs";
 
 /** 组件把 store 动作铺成这个包；指向具体对象的动作由调用方补上参数 */
@@ -61,6 +62,10 @@ export interface MenuActions {
   rebaseOnto?: (ref: string) => void;
   /** 08：与 HEAD 比较 */
   compareWithHead?: (commitId: string) => void;
+  /** 任意两提交比较：与当前选中提交比较 */
+  compareWithSelected?: (commitId: string) => void;
+  /** 交互式变基到此提交（重写 commitId..HEAD） */
+  interactiveRebase?: (commitId: string) => void;
   /** 09：修改该提交的信息（仅 HEAD） */
   amendMessage?: (commitId: string) => void;
   /** 撤销该提交（仅 HEAD）：软重置到父提交，改动退回暂存区 */
@@ -124,6 +129,8 @@ export type CommitMenuActions = Pick<
   | "fetchForBranch"
   | "worktreeFrom"
   | "compareWithHead"
+  | "compareWithSelected"
+  | "interactiveRebase"
   | "checkoutCommit"
   | "createTag"
   | "amendMessage"
@@ -176,6 +183,8 @@ export interface CommitTarget {
   currentBranch: string | null;
   /** 分离 HEAD（无当前分支）：动态「合并 …」与「修改提交信息…」按 ui-spec §4 矩阵禁用 */
   detached: boolean;
+  /** 当前图谱已选中的另一提交短哈希（与自身不同时展示「与 <short> 比较」） */
+  selectedOtherShort?: string | null;
 }
 
 const SEPARATOR: MenuSeparator = { kind: "separator" };
@@ -394,6 +403,8 @@ export interface WorktreeTarget {
 
 export type WorktreeMenuActions = {
   openWorktree: (path: string) => void;
+  /** 用外部程序打开该工作树目录 */
+  openWorktreeWith?: (path: string, target: OpenTarget) => void;
   lockWorktree: (path: string) => void;
   unlockWorktree: (path: string) => void;
   removeWorktree: (path: string) => void;
@@ -401,8 +412,16 @@ export type WorktreeMenuActions = {
   copy: (text: string, label: string) => void;
 };
 
+const WORKTREE_OPEN_TARGETS: ReadonlyArray<{ target: OpenTarget; label: string }> = [
+  { target: "vscode", label: "VS Code" },
+  { target: "cursor", label: "Cursor" },
+  { target: "file_explorer", label: "File Explorer" },
+  { target: "terminal", label: "Terminal" },
+  { target: "git_bash", label: "Git Bash" },
+];
+
 /**
- * 工作树右键菜单（2026-11-26）：打开 → 复制路径 → ── → 锁定 / 解锁 → ── → 移除。
+ * 工作树右键菜单（2026-11-26）：打开 → 用外部程序打开 → 复制路径 → ── → 锁定 / 解锁 → ── → 移除。
  * 失效条目只剩「清理失效条目…」——目录都不在了，检出与锁定没有意义。
  */
 export function worktreeMenu(t: WorktreeTarget, a: WorktreeMenuActions): MenuItem[] {
@@ -416,8 +435,17 @@ export function worktreeMenu(t: WorktreeTarget, a: WorktreeMenuActions): MenuIte
       disabled: t.current,
       onSelect: () => a.openWorktree(t.path),
     },
-    { label: "复制路径", onSelect: () => a.copy(t.path, "路径") },
   ];
+  if (a.openWorktreeWith) {
+    open.push({
+      label: "用外部程序打开",
+      submenu: WORKTREE_OPEN_TARGETS.map((item) => ({
+        label: item.label,
+        onSelect: () => a.openWorktreeWith!(t.path, item.target),
+      })),
+    });
+  }
+  open.push({ label: "复制路径", onSelect: () => a.copy(t.path, "路径") });
   const lock: MenuItem[] = t.locked
     ? [{ label: "解锁", hint: "unlock", onSelect: () => a.unlockWorktree(t.path) }]
     : [{ label: "锁定…", hint: "lock", onSelect: () => a.lockWorktree(t.path) }];
@@ -437,6 +465,10 @@ export function worktreeMenu(t: WorktreeTarget, a: WorktreeMenuActions): MenuIte
 export type RepoMenuActions = {
   openRepo: (path: string) => void;
   pickAndOpenRepo: () => void;
+  /** 从 URL 克隆仓库（可选；缺席时菜单项不出现） */
+  openCloneDialog?: () => void;
+  /** 初始化本地目录为 Git 仓库（可选；缺席时菜单项不出现） */
+  pickAndInitRepo?: () => void;
   closeRepo: () => void;
   /** 读取该远程的地址并复制 */
   copyRemoteUrl: (remote: string) => void;
@@ -497,6 +529,12 @@ export function repoMenu(t: RepoMenuTarget, a: RepoMenuActions): MenuItem[] {
     };
   });
   const open: MenuItem[] = [{ label: "打开仓库目录…", onSelect: a.pickAndOpenRepo }];
+  if (a.openCloneDialog) {
+    open.push({ label: "从 URL 克隆仓库…", onSelect: a.openCloneDialog });
+  }
+  if (a.pickAndInitRepo) {
+    open.push({ label: "初始化为 Git 仓库…", onSelect: a.pickAndInitRepo });
+  }
   const close: MenuItem[] = [{ label: "关闭仓库", hint: "回到欢迎页", onSelect: a.closeRepo }];
   return grouped([recent, copyGitUrlItems(t.remotes, a), open, close]);
 }
@@ -542,6 +580,13 @@ export function commitMenu(t: CommitTarget, a: CommitMenuActions): MenuItem[] {
       onSelect: () => a.compareWithHead!(t.id),
     });
   }
+  if (a.compareWithSelected && t.selectedOtherShort) {
+    derive.push({
+      label: `与 ${t.selectedOtherShort} 比较`,
+      hint: "Ctrl+点击",
+      onSelect: () => a.compareWithSelected!(t.id),
+    });
+  }
   if (a.checkoutCommit) {
     derive.push({
       label: "检出该修订…",
@@ -567,6 +612,14 @@ export function commitMenu(t: CommitTarget, a: CommitMenuActions): MenuItem[] {
       onSelect: () => a.resetTo(t.id),
     },
   ];
+  if (a.interactiveRebase) {
+    rewrite.push({
+      label: "交互式变基到此提交…",
+      hint: t.detached ? DETACHED_HINT : t.isHead ? "当前 HEAD" : "rebase -i",
+      disabled: t.isHead || t.detached,
+      onSelect: () => a.interactiveRebase!(t.id),
+    });
+  }
   if (a.amendMessage) {
     rewrite.push({
       label: "修改提交信息…",
@@ -585,4 +638,106 @@ export function commitMenu(t: CommitTarget, a: CommitMenuActions): MenuItem[] {
   }
 
   return grouped([refs, inspect, derive, rewrite]);
+}
+
+/** 侧栏「标签」条目右键菜单 */
+export interface TagTarget {
+  name: string;
+  tip: string;
+  remotes: string[];
+}
+
+export interface TagMenuActions {
+  jumpToTip: (tip: string) => void;
+  createBranchFrom: (ref: string, label: string) => void;
+  copy: (text: string, label: string) => void;
+  pushTag: (remote: string, name: string) => void;
+  pushAllTags: (remote: string) => void;
+  deleteTag: (name: string) => void;
+  deleteRemoteTag: (remote: string, name: string) => void;
+}
+
+export function tagMenu(t: TagTarget, a: TagMenuActions): MenuItem[] {
+  const sortedRemotes = originFirst(t.remotes);
+  const nav: MenuItem[] = [
+    { label: "定位到该提交", hint: t.tip.slice(0, 7), onSelect: () => a.jumpToTip(t.tip) },
+    { label: "从此处新建分支…", onSelect: () => a.createBranchFrom(t.tip, `标签 ${t.name}`) },
+    { label: "复制标签名", onSelect: () => a.copy(t.name, "标签名") },
+  ];
+
+  const sync: MenuItem[] = [];
+  if (sortedRemotes.length === 1) {
+    const r = sortedRemotes[0];
+    sync.push(
+      { label: "推送此标签", hint: r, onSelect: () => a.pushTag(r, t.name) },
+      { label: "推送全部标签", hint: r, onSelect: () => a.pushAllTags(r) },
+    );
+  } else if (sortedRemotes.length > 1) {
+    sync.push(
+      {
+        label: "推送此标签",
+        submenu: sortedRemotes.map((r) => ({
+          label: r,
+          onSelect: () => a.pushTag(r, t.name),
+        })),
+      },
+      {
+        label: "推送全部标签",
+        submenu: sortedRemotes.map((r) => ({
+          label: r,
+          onSelect: () => a.pushAllTags(r),
+        })),
+      },
+    );
+  }
+
+  const destroy: MenuItem[] = [
+    { label: "删除本地标签…", danger: true, onSelect: () => a.deleteTag(t.name) },
+  ];
+  if (sortedRemotes.length === 1) {
+    const r = sortedRemotes[0];
+    destroy.push({
+      label: "删除远程标签…",
+      hint: r,
+      danger: true,
+      onSelect: () => a.deleteRemoteTag(r, t.name),
+    });
+  } else if (sortedRemotes.length > 1) {
+    destroy.push({
+      label: "删除远程标签…",
+      danger: true,
+      submenu: sortedRemotes.map((r) => ({
+        label: r,
+        danger: true,
+        onSelect: () => a.deleteRemoteTag(r, t.name),
+      })),
+    });
+  }
+
+  return grouped([nav, sync, destroy]);
+}
+
+/** 侧栏「远程」分组行右键菜单（针对远端名本身：抓取 / 复制地址 / 修改 URL / 重命名 / 删除） */
+export interface RemoteGroupMenuActions {
+  fetch: (remote: string) => void;
+  copyUrl: (remote: string) => void;
+  editUrl: (remote: string) => void;
+  rename: (remote: string) => void;
+  remove: (remote: string) => void;
+}
+
+export function remoteGroupMenu(remote: string, a: RemoteGroupMenuActions): MenuItem[] {
+  return grouped([
+    [
+      { label: "抓取", hint: "fetch", onSelect: () => a.fetch(remote) },
+      { label: "复制 Git 地址", onSelect: () => a.copyUrl(remote) },
+    ],
+    [
+      { label: "修改远程地址…", onSelect: () => a.editUrl(remote) },
+      { label: "重命名…", onSelect: () => a.rename(remote) },
+    ],
+    [
+      { label: "删除远程…", danger: true, onSelect: () => a.remove(remote) },
+    ],
+  ]);
 }

@@ -21,6 +21,8 @@ import type { BranchSummary, StashEntry, WorktreeEntry } from "../lib/types";
 import {
   branchMenu as buildBranchMenu,
   remoteMenu as buildRemoteMenu,
+  remoteGroupMenu as buildRemoteGroupMenu,
+  tagMenu as buildTagMenu,
   worktreeMenu as buildWorktreeMenu,
   detachedHead,
   type BranchMenuActions,
@@ -83,6 +85,15 @@ export function Sidebar() {
   const stashRestore = useRepo((s) => s.stashRestore);
   const stashDropFlow = useRepo((s) => s.stashDropFlow);
   const copyText = useRepo((s) => s.copyText);
+  const copyRemoteUrl = useRepo((s) => s.copyRemoteUrl);
+  const deleteTagFlow = useRepo((s) => s.deleteTagFlow);
+  const deleteRemoteTagFlow = useRepo((s) => s.deleteRemoteTagFlow);
+  const pushTagFlow = useRepo((s) => s.pushTagFlow);
+  const pushAllTagsFlow = useRepo((s) => s.pushAllTagsFlow);
+  const openRemoteDialog = useRepo((s) => s.openRemoteDialog);
+  const editRemoteUrlFlow = useRepo((s) => s.editRemoteUrlFlow);
+  const renameRemoteFlow = useRepo((s) => s.renameRemoteFlow);
+  const removeRemoteFlow = useRepo((s) => s.removeRemoteFlow);
   const commits = useRepo((s) => s.commits);
   const checkoutRemote = useRepo((s) => s.checkoutRemote);
   const pushToRemote = useRepo((s) => s.pushToRemote);
@@ -95,6 +106,7 @@ export function Sidebar() {
   const rebaseOntoFlow = useRepo((s) => s.rebaseOntoFlow);
   const worktrees = useRepo((s) => s.worktrees);
   const openWorktree = useRepo((s) => s.openWorktree);
+  const openPathWith = useRepo((s) => s.openPathWith);
   const createWorktreeFlow = useRepo((s) => s.createWorktreeFlow);
   const removeWorktreeFlow = useRepo((s) => s.removeWorktreeFlow);
   const lockWorktreeFlow = useRepo((s) => s.lockWorktreeFlow);
@@ -122,6 +134,16 @@ export function Sidebar() {
   const [stashMenu, setStashMenu] = useState<{ x: number; y: number; entry: StashEntry } | null>(
     null,
   );
+  // 标签右键菜单
+  const [tagMenu, setTagMenu] = useState<{ x: number; y: number; name: string; tip: string } | null>(
+    null,
+  );
+  // 远程分组（远端名本身）右键菜单
+  const [remoteGroupMenu, setRemoteGroupMenu] = useState<{
+    x: number;
+    y: number;
+    remote: string;
+  } | null>(null);
 
   const stashMenuItems = (entry: StashEntry): MenuItem[] => [
     { label: "恢复并从列表移除", hint: "stash pop", onSelect: () => void stashRestore(entry.index, true) },
@@ -152,6 +174,7 @@ export function Sidebar() {
 
   const worktreeActions: WorktreeMenuActions = {
     openWorktree: (p) => void openWorktree(p),
+    openWorktreeWith: (p, target) => void openPathWith(p, target),
     lockWorktree: (p) => {
       const entry = worktrees.find((w) => w.path === p);
       if (entry) lockWorktreeFlow(entry);
@@ -507,6 +530,10 @@ export function Sidebar() {
               <button
                 key={name}
                 onClick={() => void selectRefTip(tip)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setTagMenu({ x: e.clientX, y: e.clientY, name, tip });
+                }}
                 title={name + " → " + tip.slice(0, 7)}
                 className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
               >
@@ -514,31 +541,66 @@ export function Sidebar() {
                 <span className="truncate">{name}</span>
               </button>
             ))}
+          {tagMenu && (
+            <ContextMenu
+              x={tagMenu.x}
+              y={tagMenu.y}
+              items={buildTagMenu(
+                { name: tagMenu.name, tip: tagMenu.tip, remotes: remoteNames },
+                {
+                  jumpToTip: (tip) => void selectRefTip(tip),
+                  createBranchFrom: (ref, label) => createBranchFlow({ ref, label }),
+                  copy: (text, label) => void copyText(text, label),
+                  pushTag: (remote, name) => void pushTagFlow(remote, name),
+                  pushAllTags: (remote) => void pushAllTagsFlow(remote),
+                  deleteTag: (name) => deleteTagFlow(name),
+                  deleteRemoteTag: (remote, name) => deleteRemoteTagFlow(remote, name),
+                },
+              )}
+              onClose={() => setTagMenu(null)}
+            />
+          )}
         </>
       )}
 
-      {remoteTree.length > 0 && (
-        <>
-          <SectionHeader
-            label="远程"
-            count={remoteRefs.size}
-            open={sectionOpen("remotes")}
-            onToggle={() => toggleSection("remotes")}
-          />
-          {sectionOpen("remotes") &&
-            remoteTree.map(([remote, grouping]) => {
-              const open = expandedRemotes.has(remote);
-              const total =
-                grouping.roots.length +
-                grouping.groups.reduce((n, [, members]) => n + members.length, 0);
-              return (
-                <div key={remote}>
-                  <button
-                    onClick={() => toggleRemote(remote)}
-                    aria-expanded={open}
-                    title={remote}
-                    className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
-                  >
+      <>
+        <SectionHeader
+          label="远程"
+          count={remoteRefs.size}
+          open={sectionOpen("remotes")}
+          onToggle={() => toggleSection("remotes")}
+          action={
+            <button
+              title="添加远程仓库"
+              aria-label="添加远程仓库"
+              onClick={openRemoteDialog}
+              className="flex h-5 w-5 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-accent-ink"
+            >
+              <Plus size={12} aria-hidden />
+            </button>
+          }
+        />
+        {sectionOpen("remotes") && remoteTree.length === 0 && remoteNames.length === 0 && (
+          <p className="px-2 py-1 text-[0.6875rem] text-faint">暂无远程仓库</p>
+        )}
+        {sectionOpen("remotes") &&
+          remoteTree.map(([remote, grouping]) => {
+            const open = expandedRemotes.has(remote);
+            const total =
+              grouping.roots.length +
+              grouping.groups.reduce((n, [, members]) => n + members.length, 0);
+            return (
+              <div key={remote}>
+                <button
+                  onClick={() => toggleRemote(remote)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setRemoteGroupMenu({ x: e.clientX, y: e.clientY, remote });
+                  }}
+                  aria-expanded={open}
+                  title={remote}
+                  className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
+                >
                     {open ? (
                       <ChevronDown size={11} aria-hidden className="shrink-0 text-faint" />
                     ) : (
@@ -616,8 +678,40 @@ export function Sidebar() {
                 </div>
               );
             })}
-        </>
-      )}
+        {/* 刚添加但尚未 fetch 过引用的远程也要展示出来，便于右键抓取 / 修改 / 删除 */}
+        {sectionOpen("remotes") &&
+          remoteNames
+            .filter((r) => !remoteTree.some(([name]) => name === r))
+            .map((remote) => (
+              <button
+                key={remote}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setRemoteGroupMenu({ x: e.clientX, y: e.clientY, remote });
+                }}
+                title={`${remote}（尚未抓取分支）`}
+                className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
+              >
+                <Cloud size={11} aria-hidden className="shrink-0 text-faint" />
+                <span className="truncate">{remote}</span>
+                <span className="tnum ml-auto text-[0.625rem] text-faint">0</span>
+              </button>
+            ))}
+        {remoteGroupMenu && (
+          <ContextMenu
+            x={remoteGroupMenu.x}
+            y={remoteGroupMenu.y}
+            items={buildRemoteGroupMenu(remoteGroupMenu.remote, {
+              fetch: (r) => void fetchRemoteFlow(r),
+              copyUrl: (r) => void copyRemoteUrl(r),
+              editUrl: (r) => void editRemoteUrlFlow(r),
+              rename: (r) => renameRemoteFlow(r),
+              remove: (r) => removeRemoteFlow(r),
+            })}
+            onClose={() => setRemoteGroupMenu(null)}
+          />
+        )}
+      </>
     </aside>
   );
 }
