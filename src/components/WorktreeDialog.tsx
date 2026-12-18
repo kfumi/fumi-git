@@ -3,7 +3,7 @@
 // 视觉沿用设置 / 冲突弹窗的模态基元；Escape / 点遮罩取消。
 import { useEffect, useMemo, useState } from "react";
 import { FolderOpen, GitBranch, LoaderCircle } from "lucide-react";
-import { asGitError, ipc } from "../lib/ipc";
+import { ipc } from "../lib/ipc";
 import { useRepo, validateBranchName } from "../stores/repo";
 
 /** 分支名 → 目录名片段：只保留安全字符，其余折成 -（路径仍是用户可改的预填值） */
@@ -41,6 +41,19 @@ export function WorktreeDialog() {
     setError(null);
   }, [open]);
 
+  // Escape 关闭（执行中不关闭）
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) {
+        e.preventDefault();
+        close();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open, busy, close]);
+
   const localBranches = useMemo(
     () => refs.filter((r) => r.kind === "branch").map((r) => r.name).sort(),
     [refs],
@@ -76,19 +89,9 @@ export function WorktreeDialog() {
     setBusy(true);
     setError(null);
     const target = shownPath.trim();
-    try {
-      await ipc.worktreeAdd(target, branch.trim());
-      close();
-      useRepo.getState().pushToast("ok", `已新建工作树 ${target}`);
-      // 新建后先刷新列表，再按需切过去（切换会整轮刷新，顺序反了会白跑一次）
-      await useRepo.getState().refreshWorktrees();
-      if (openAfter) await useRepo.getState().openWorktree(target);
-    } catch (e) {
-      const err = await asGitError(e);
-      setError(`操作失败：${err.message}`);
-    } finally {
-      setBusy(false);
-    }
+    const err = await useRepo.getState().addWorktree(target, branch.trim(), openAfter);
+    setBusy(false);
+    if (err) setError(err);
   };
 
   return (

@@ -19,17 +19,15 @@ import { groupBranches, groupRemotes } from "../lib/refs";
 import { relTime } from "../lib/format";
 import type { BranchSummary, StashEntry, WorktreeEntry } from "../lib/types";
 import {
+  bindRepoMenuActions,
   branchMenu as buildBranchMenu,
   remoteMenu as buildRemoteMenu,
   remoteGroupMenu as buildRemoteGroupMenu,
   tagMenu as buildTagMenu,
   worktreeMenu as buildWorktreeMenu,
   detachedHead,
-  type BranchMenuActions,
   type BranchTarget,
-  type RemoteMenuActions,
   type RemoteTarget,
-  type WorktreeMenuActions,
 } from "../lib/menus";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 
@@ -73,11 +71,7 @@ export function Sidebar() {
   const det = detachedHead(summary);
   const detached = det !== null;
   const remoteNames = useRepo((s) => s.remotes);
-  const checkout = useRepo((s) => s.checkout);
   const createBranchFlow = useRepo((s) => s.createBranchFlow);
-  const deleteBranchFlow = useRepo((s) => s.deleteBranchFlow);
-  const renameBranchFlow = useRepo((s) => s.renameBranchFlow);
-  const mergeBranchFlow = useRepo((s) => s.mergeBranchFlow);
   const stashes = useRepo((s) => s.stashes);
   const stashView = useRepo((s) => s.stashView);
   const selectStash = useRepo((s) => s.selectStash);
@@ -94,24 +88,11 @@ export function Sidebar() {
   const editRemoteUrlFlow = useRepo((s) => s.editRemoteUrlFlow);
   const renameRemoteFlow = useRepo((s) => s.renameRemoteFlow);
   const removeRemoteFlow = useRepo((s) => s.removeRemoteFlow);
-  const commits = useRepo((s) => s.commits);
-  const checkoutRemote = useRepo((s) => s.checkoutRemote);
-  const pushToRemote = useRepo((s) => s.pushToRemote);
   const fetchRemoteFlow = useRepo((s) => s.fetchRemoteFlow);
-  const deleteRemoteBranchFlow = useRepo((s) => s.deleteRemoteBranchFlow);
-  const setUpstreamFlow = useRepo((s) => s.setUpstreamFlow);
-  const unsetUpstream = useRepo((s) => s.unsetUpstream);
-  const pushBranchFlow = useRepo((s) => s.pushBranchFlow);
-  const fetchForBranch = useRepo((s) => s.fetchForBranch);
-  const rebaseOntoFlow = useRepo((s) => s.rebaseOntoFlow);
+  const commits = useRepo((s) => s.commits);
   const worktrees = useRepo((s) => s.worktrees);
   const openWorktree = useRepo((s) => s.openWorktree);
-  const openPathWith = useRepo((s) => s.openPathWith);
   const createWorktreeFlow = useRepo((s) => s.createWorktreeFlow);
-  const removeWorktreeFlow = useRepo((s) => s.removeWorktreeFlow);
-  const lockWorktreeFlow = useRepo((s) => s.lockWorktreeFlow);
-  const unlockWorktree = useRepo((s) => s.unlockWorktree);
-  const pruneWorktreesFlow = useRepo((s) => s.pruneWorktreesFlow);
   // 分支右键菜单：{ 位置, 目标 }；菜单项由 lib/menus.ts 单点构造（ui-spec §4）
   const [branchMenu, setBranchMenu] = useState<{
     x: number;
@@ -152,44 +133,10 @@ export function Sidebar() {
     { label: "删除…", danger: true, onSelect: () => stashDropFlow(entry.index) },
   ];
 
-  // 动作包：菜单项由 lib/menus.ts 单点构造（ui-spec §4）；本地分支与远程分支共用一份
-  const menuActions: BranchMenuActions & RemoteMenuActions = {
-    checkout: (b) => void checkout(b),
-    mergeBranch: (ref) => void mergeBranchFlow(ref),
-    createBranchFrom: (ref, label) => createBranchFlow({ ref, label }),
-    copy: (text, label) => void copyText(text, label),
-    renameBranch: (b) => renameBranchFlow(b),
-    deleteBranch: (b) => void deleteBranchFlow(b),
-    rebaseOnto: (ref) => void rebaseOntoFlow(ref),
-    setUpstream: (b) => setUpstreamFlow(b),
-    unsetUpstream: (b) => void unsetUpstream(b),
-    pushBranch: (b) => void pushBranchFlow(b),
-    fetchForBranch: (b) => void fetchForBranch(b),
-    worktreeFrom: (b) => createWorktreeFlow(b),
-    checkoutRemote: (full, branch) => void checkoutRemote(full, branch),
-    pushToRemote: (remote, branch) => void pushToRemote(remote, branch),
-    fetch: (remote) => void fetchRemoteFlow(remote),
-    deleteRemoteBranch: (remote, branch) => void deleteRemoteBranchFlow(remote, branch),
-  };
-
-  const worktreeActions: WorktreeMenuActions = {
-    openWorktree: (p) => void openWorktree(p),
-    openWorktreeWith: (p, target) => void openPathWith(p, target),
-    lockWorktree: (p) => {
-      const entry = worktrees.find((w) => w.path === p);
-      if (entry) lockWorktreeFlow(entry);
-    },
-    unlockWorktree: (p) => {
-      const entry = worktrees.find((w) => w.path === p);
-      if (entry) void unlockWorktree(entry);
-    },
-    removeWorktree: (p) => {
-      const entry = worktrees.find((w) => w.path === p);
-      if (entry) void removeWorktreeFlow(entry);
-    },
-    pruneWorktrees: () => pruneWorktreesFlow(),
-    copy: (text, label) => void copyText(text, label),
-  };
+  // 动作包：由 lib/menus 单点绑定 store，本地分支 / 远程分支 / 工作树共用
+  const boundMenus = bindRepoMenuActions(useRepo.getState);
+  const menuActions = { ...boundMenus.branch, ...boundMenus.remote };
+  const worktreeActions = boundMenus.worktree;
 
   const openBranchMenu = (e: React.MouseEvent, name: string) => {
     e.preventDefault();

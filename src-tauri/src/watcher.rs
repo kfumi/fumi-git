@@ -8,6 +8,7 @@
 //! `watch` 直接报错（被调用方 `.ok()` 吞掉，表现为自动刷新静默失效）。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,21 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 const DEBOUNCE: Duration = Duration::from_millis(500);
+
+/// 仓库事件输出槽（Seam）：生产适配器用 `AppHandle::emit`，测试适配器用 `mpsc::Sender`。
+pub type EventSink = Arc<dyn Fn(RepoChange) + Send + Sync>;
+
+/// 托管中的仓库监听器：Drop 时立刻置位取消标志，阻断在途防抖线程在切仓库后误发旧事件。
+pub struct RepoWatcher {
+    _watcher: RecommendedWatcher,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for RepoWatcher {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
 
 /// `repo-changed` 的载荷：哪些数据面需要重拉
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -103,8 +119,22 @@ pub fn start(
     root: &Path,
     gitdir: &Path,
     common_dir: &Path,
-) -> notify::Result<RecommendedWatcher> {
+) -> notify::Result<RepoWatcher> {
     let app = app.clone();
+    let sink: EventSink = Arc::new(move |change| {
+        let _ = app.emit("repo-changed", change);
+    });
+    start_with_sink(root, gitdir, common_dir, DEBOUNCE, sink)
+}
+
+/// 可注入输出槽与防抖时长的底层启动入口（生产 `start` 与单测共用同一套防抖与取消逻辑）。
+pub fn start_with_sink(
+    root: &Path,
+    gitdir: &Path,
+    common_dir: &Path,
+    debounce: Duration,
+    sink: EventSink,
+) -> notify::Result<RepoWatcher> {
     // 闭包拿走一份做分类，外层另留几份给 watch（watch 只借 &Path）
     let watch_root = root.to_path_buf();
     let watch_gitdir = gitdir.to_path_buf();
@@ -118,29 +148,15 @@ pub fn start(
         deadline: None,
         armed: false,
     }));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cb_cancelled = Arc::clone(&cancelled);
     let mut watcher = notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
         let Ok(event) = res else { return };
-        let mut p = lock_pending(&pending);
-        p.change
-            .merge(classify(&watch_root, &flush_gitdir, &flush_common, &event.paths));
-        p.deadline = Some(Instant::now() + DEBOUNCE);
-        if p.armed {
-            return; // 已有计时线程，它会看到被推后的 deadline
+        if cb_cancelled.load(Ordering::Acquire) {
+            return;
         }
-        p.armed = true;
-        drop(p);
-        if spawn_flush(app.clone(), Arc::clone(&pending)).is_err() {
-            // 计时线程起不来（资源耗尽）：这一轮的累积变更没有计时器再来发了，就地发出
-            // （前置防抖的老实现也是从这个回调里 emit），否则要等下一个事件才可能被看见
-            let mut p = lock_pending(&pending);
-            let change = std::mem::take(&mut p.change);
-            p.deadline = None;
-            p.armed = false;
-            drop(p);
-            if !change.is_empty() {
-                let _ = app.emit("repo-changed", change);
-            }
-        }
+        let change = classify(&watch_root, &flush_gitdir, &flush_common, &event.paths);
+        schedule_change(&pending, &cb_cancelled, &sink, debounce, change);
     })?;
     // 主仓下 gitdir == common_dir，别重复 watch（notify 会报重复注册）
     watcher.watch(&watch_gitdir, RecursiveMode::Recursive)?;
@@ -148,7 +164,38 @@ pub fn start(
         watcher.watch(&watch_common, RecursiveMode::Recursive)?;
     }
     watcher.watch(&worktree, RecursiveMode::NonRecursive)?;
-    Ok(watcher)
+    Ok(RepoWatcher {
+        _watcher: watcher,
+        cancelled,
+    })
+}
+
+fn schedule_change(
+    pending: &Arc<Mutex<Pending>>,
+    cancelled: &Arc<AtomicBool>,
+    sink: &EventSink,
+    debounce: Duration,
+    change: RepoChange,
+) {
+    let mut p = lock_pending(pending);
+    p.change.merge(change);
+    p.deadline = Some(Instant::now() + debounce);
+    if p.armed {
+        return; // 已有计时线程，它会看到被推后的 deadline
+    }
+    p.armed = true;
+    drop(p);
+    if spawn_flush(Arc::clone(sink), Arc::clone(pending), Arc::clone(cancelled)).is_err() {
+        // 计时线程起不来（资源耗尽）：这一轮的累积变更没有计时器再来发了，就地发出
+        let mut p = lock_pending(pending);
+        let change = std::mem::take(&mut p.change);
+        p.deadline = None;
+        p.armed = false;
+        drop(p);
+        if !cancelled.load(Ordering::Acquire) && !change.is_empty() {
+            sink(change);
+        }
+    }
 }
 
 /// 取 pending 的锁。锁中毒（持锁者 panic 过）时照常取出内层数据 —— 与写锁同一约定：
@@ -157,21 +204,37 @@ fn lock_pending(pending: &Mutex<Pending>) -> std::sync::MutexGuard<'_, Pending> 
     pending.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// 尾沿防抖：窗口内持续有新事件就不断延后，静默 DEBOUNCE 后一次性发出累积分类。
+/// 尾沿防抖：窗口内持续有新事件就不断延后，静默 debounce 后一次性发出累积分类。
 ///
-/// 睡眠按「距 deadline 的剩余时间」算（且不持锁睡），而不是每轮固定睡 DEBOUNCE：
+/// 睡眠按「距 deadline 的剩余时间」算（且不持锁睡），而不是每轮固定睡 debounce：
 /// 窗口被推后时只补睡差额，emit 因此贴着 deadline 落地（最多晚调度抖动），
-/// 前端的抑制窗口才留得下余量 —— 固定睡 DEBOUNCE 会让 emit 最多晚一整个防抖周期。
-fn spawn_flush(app: AppHandle, pending: Arc<Mutex<Pending>>) -> std::io::Result<()> {
+/// 前端的抑制窗口才留得下余量；同时在唤醒后检查 `cancelled`，切仓库后绝不误发旧事件。
+fn spawn_flush(
+    sink: EventSink,
+    pending: Arc<Mutex<Pending>>,
+    cancelled: Arc<AtomicBool>,
+) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("repo-watch-flush".to_string())
         .spawn(move || loop {
+            if cancelled.load(Ordering::Acquire) {
+                let mut p = lock_pending(&pending);
+                p.deadline = None;
+                p.armed = false;
+                return;
+            }
             let wait = {
                 let p = lock_pending(&pending);
                 p.deadline
                     .map_or(Duration::ZERO, |d| d.saturating_duration_since(Instant::now()))
             };
             std::thread::sleep(wait);
+            if cancelled.load(Ordering::Acquire) {
+                let mut p = lock_pending(&pending);
+                p.deadline = None;
+                p.armed = false;
+                return;
+            }
             let mut p = lock_pending(&pending);
             let Some(deadline) = p.deadline else {
                 p.armed = false; // 没有待发窗口：交还计时线程
@@ -185,8 +248,8 @@ fn spawn_flush(app: AppHandle, pending: Arc<Mutex<Pending>>) -> std::io::Result<
             p.armed = false;
             drop(p);
             // 只动了 objects / logs 之类的变更不改变任何可见数据面 → 不发事件
-            if !change.is_empty() {
-                let _ = app.emit("repo-changed", change);
+            if !cancelled.load(Ordering::Acquire) && !change.is_empty() {
+                sink(change);
             }
             return;
         })
@@ -341,5 +404,51 @@ mod tests {
         // 目录本身被删掉（notify 报的是父目录）
         let c2 = classify(&root, &git, &git, &[git.join("worktrees")]);
         assert_eq!(c2, RepoChange { worktrees: true, ..Default::default() });
+    }
+
+    #[test]
+    fn debouncer_coalesces_events_and_emits_once() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink: EventSink = Arc::new(move |c| {
+            let _ = tx.send(c);
+        });
+        let pending = Arc::new(Mutex::new(Pending {
+            change: RepoChange::default(),
+            deadline: None,
+            armed: false,
+        }));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let debounce = Duration::from_millis(40);
+
+        schedule_change(&pending, &cancelled, &sink, debounce, RepoChange { index: true, ..Default::default() });
+        schedule_change(&pending, &cancelled, &sink, debounce, RepoChange { refs: true, ..Default::default() });
+
+        let got = rx.recv_timeout(Duration::from_millis(400)).expect("应在防抖后收到一次合并事件");
+        assert_eq!(got, RepoChange { index: true, refs: true, ..Default::default() });
+        assert!(rx.recv_timeout(Duration::from_millis(80)).is_err(), "不应重复发送第二次");
+    }
+
+    #[test]
+    fn cancelling_prevents_armed_flush_from_emitting() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink: EventSink = Arc::new(move |c| {
+            let _ = tx.send(c);
+        });
+        let pending = Arc::new(Mutex::new(Pending {
+            change: RepoChange::default(),
+            deadline: None,
+            armed: false,
+        }));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let debounce = Duration::from_millis(60);
+
+        schedule_change(&pending, &cancelled, &sink, debounce, RepoChange { head: true, ..Default::default() });
+        // 模拟切仓库时 RepoWatcher::drop 置位取消
+        cancelled.store(true, Ordering::Release);
+
+        assert!(
+            rx.recv_timeout(Duration::from_millis(160)).is_err(),
+            "已取消的监听线程不应再向新仓库发出旧事件"
+        );
     }
 }

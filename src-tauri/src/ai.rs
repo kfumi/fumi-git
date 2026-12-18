@@ -658,16 +658,22 @@ fn floor_char_boundary(s: &str, max: usize) -> usize {
     i
 }
 
-// ── 流式 I/O（薄壳，不单测） ────────────────────────────────────────────────
+// ── 流式 I/O（薄壳） ────────────────────────────────────────────────────────
 
-fn http_client() -> AiResult<reqwest::Client> {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        // 用**读超时**而不是总超时：总超时会把「慢但一直在出字」的生成硬砍掉，
-        // 而读超时只在两次数据之间静默过久时才触发。
-        .read_timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|e| AiError::Network(format!("创建 HTTP 客户端失败：{e}")))
+static HTTP_CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
+    std::sync::OnceLock::new();
+
+fn http_client() -> AiResult<&'static reqwest::Client> {
+    let res = HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            // 用**读超时**而不是总超时：总超时会把「慢但一直在出字」的生成硬砍掉，
+            // 而读超时只在两次数据之间静默过久时才触发。
+            .read_timeout(Duration::from_secs(120))
+            .build()
+            .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))
+    });
+    res.as_ref().map_err(|e| AiError::Network(e.clone()))
 }
 
 /// 发请求并返回响应；非 2xx 在这里就转成结构化错误。
@@ -707,8 +713,8 @@ where
     let req = build_request(cfg, key, prompt, true);
     let mut resp = send(req).await?;
     let provider = cfg.provider.clone();
-    // SSE 按行切；跨 chunk 的半行要留到下一块再拼
-    let mut buf = String::new();
+    // SSE 按行切；用字节缓冲而非按 chunk 直接转 UTF-8，避免中文等多字节字符跨 chunk 被截成 \u{FFFD}
+    let mut buf: Vec<u8> = Vec::new();
     // 一个增量都没出：用来把「静默成功」判成失败
     let mut emitted = 0usize;
     let mut ticker = tokio::time::interval(Duration::from_millis(150));
@@ -727,9 +733,10 @@ where
         if cancel.load(Ordering::Relaxed) {
             return Err(AiError::Cancelled("已停止生成".into()));
         }
-        buf.push_str(&String::from_utf8_lossy(&chunk));
-        while let Some(idx) = buf.find('\n') {
-            let line: String = buf.drain(..=idx).collect();
+        buf.extend_from_slice(&chunk);
+        while let Some(idx) = buf.iter().position(|&b| b == b'\n') {
+            let raw_line: Vec<u8> = buf.drain(..=idx).collect();
+            let line = String::from_utf8_lossy(&raw_line);
             match parse_sse_line(&provider, line.trim_end_matches(['\r', '\n'])) {
                 Some(SseEvent::Delta(text)) => {
                     emitted += 1;
@@ -753,22 +760,48 @@ where
     Ok(())
 }
 
-/// 非流式补全：一次性拿到完整文本。
+/// 非流式补全：一次性拿到完整文本；支持在途取消（立刻 drop 底层 HTTP Future 中断连接）。
 ///
 /// 冲突建议必须是**完整 JSON** 才有意义（半个对象解析不出任何东西），
 /// 所以这条路不走 SSE；代价是用户看不到逐字输出，用进度文案补偿。
-pub async fn complete(cfg: &AiConfig, key: &str, prompt: &str) -> AiResult<String> {
+pub async fn complete(
+    cfg: &AiConfig,
+    key: &str,
+    prompt: &str,
+    cancel: Option<Arc<AtomicBool>>,
+) -> AiResult<String> {
     let req = build_request(cfg, key, prompt, false);
-    let resp = send(req).await?;
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| AiError::Network(format!("读取响应失败：{e}")))?;
-    let text = extract_message_text(&body)?;
-    if text.trim().is_empty() {
-        return Err(AiError::Api("模型没有返回任何内容".into()));
+    let fut = async {
+        let resp = send(req).await?;
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| AiError::Network(format!("读取响应失败：{e}")))?;
+        let text = extract_message_text(&body)?;
+        if text.trim().is_empty() {
+            return Err(AiError::Api("模型没有返回任何内容".into()));
+        }
+        Ok(text)
+    };
+    let Some(cancel) = cancel else {
+        return fut.await;
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Err(AiError::Cancelled("已停止生成".into()));
     }
-    Ok(text)
+    tokio::pin!(fut);
+    let mut ticker = tokio::time::interval(Duration::from_millis(150));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(AiError::Cancelled("已停止生成".into()));
+                }
+            }
+            res = &mut fut => return res,
+        }
+    }
 }
 
 /// 从非流式响应体里取出正文。两家字段路径不同，解析集中在这里。
@@ -1322,5 +1355,43 @@ mod tests {
         ));
         assert!(out.is_ok(), "{out:?}");
         assert_eq!(got, "fix: 修复刷新");
+    }
+
+    #[test]
+    fn sse_handles_split_multibyte_utf8_across_chunks() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req_buf = [0u8; 4096];
+            let _ = stream.read(&mut req_buf);
+            let line = "data: {\"choices\":[{\"delta\":{\"content\":\"中文提交\"}}]}\n\ndata: [DONE]\n\n";
+            let bytes = line.as_bytes();
+            // 故意把「中」字的 3 字节 UTF-8 序列劈成两半跨 TCP chunk 发送
+            let split_at = line.find("中文").unwrap() + 1;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&bytes[..split_at]);
+            let _ = stream.flush();
+            std::thread::sleep(Duration::from_millis(20));
+            let _ = stream.write_all(&bytes[split_at..]);
+            let _ = stream.flush();
+        });
+
+        let cfg = cfg("openai", &format!("http://{addr}/v1"));
+        let mut got = String::new();
+        let out = tauri::async_runtime::block_on(stream_completion(
+            &cfg,
+            "sk",
+            "p",
+            Arc::new(AtomicBool::new(false)),
+            |d| got.push_str(d),
+        ));
+        assert!(out.is_ok(), "{out:?}");
+        assert_eq!(got, "中文提交");
     }
 }

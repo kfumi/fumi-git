@@ -3,7 +3,7 @@
 // 布局：每个区域一张三列网格、列模板一致 → 跨区域列对齐；单一滚动容器，免滚动同步。
 // clean 区默认无底色（仅一侧改动的结果列给 accent 淡底提示来源）；冲突区三方 bad-soft 打底，
 // 我方列 del 色、对方列 add 色，中央列未决显示占位、已决显示所选内容。
-import { Fragment, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftRight, Check, ChevronDown, ChevronUp, FileEdit, Sparkles, Square, X } from "lucide-react";
 import { useRepo } from "../stores/repo";
 import { aiReady, useAi } from "../stores/ai";
@@ -93,8 +93,10 @@ export function MergeView3() {
   const aiConfig = useAi((s) => s.config);
   const openSettings = useAppearance((s) => s.openSettings);
   const file = useMemo(
-    () => (cv?.versions ? merge3(cv.versions.base, cv.versions.ours, cv.versions.theirs) : null),
-    [cv?.versions],
+    () =>
+      cv?.merged ??
+      (cv?.versions ? merge3(cv.versions.base, cv.versions.ours, cv.versions.theirs) : null),
+    [cv?.merged, cv?.versions],
   );
   const conflicts = useMemo(
     () => file?.regions.filter((r): r is ConflictRegion => r.kind === "conflict") ?? [],
@@ -513,6 +515,56 @@ function LineCell({
       >
         {text || "\u00A0"}
       </span>
+    </div>
+  );
+}
+
+/**
+ * 冲突解决弹窗：点改动 tab 冲突组的文件行时打开（合并原 ConflictDialog 浅壳）。
+ * 内容与选区按路径持久，关了再开不丢。
+ */
+export function ConflictDialog() {
+  const open = useRepo((s) => s.conflictDialogOpen);
+  const cv = useRepo((s) => s.conflictView);
+  const close = useRepo((s) => s.closeConflictDialog);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (useRepo.getState().dialog) return;
+      close();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open, close]);
+
+  if (!open || !cv) return null;
+  return (
+    <div
+      className="overlay-in fixed inset-0 z-[60] flex items-center justify-center bg-[var(--overlay)] backdrop-blur-[2px]"
+      role="dialog"
+      aria-modal="true"
+      aria-label="冲突解决"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) close();
+      }}
+    >
+      <div className="dialog-in flex h-[min(820px,88vh)] w-[min(1200px,94vw)] flex-col overflow-hidden rounded-[14px] border border-brd bg-panel shadow-card">
+        <ConflictHeaderBar />
+        {cv.loading ? (
+          <p className="p-4 text-xs text-faint">加载三方内容…</p>
+        ) : cv.versions ? (
+          <MergeView3 />
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+            <p className="text-xs text-dim">无法按文本解析（可能是二进制文件）</p>
+            <p className="text-[0.6875rem] text-faint">
+              请用「编辑器打开」手动处理，完成后回来标记已解决。
+            </p>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

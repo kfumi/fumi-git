@@ -23,6 +23,7 @@ import {
 } from "../graph/lane";
 import { filterCommits, useRepo } from "../stores/repo";
 import { useTheme } from "../theme";
+import { useAppearance } from "../appearance";
 import { logFilterActive } from "../lib/filterMenu";
 import { absTime, avatarColor, relTime } from "../lib/format";
 import { classifyRef, isRealBranchRef } from "../lib/refs";
@@ -30,9 +31,9 @@ import type { CommitEntry } from "../lib/types";
 import { RefChips } from "./RefChips";
 import { ContextMenu } from "./ContextMenu";
 import {
+  bindRepoMenuActions,
   commitMenu as buildCommitMenu,
   detachedHead,
-  type CommitMenuActions,
   type CommitTarget,
 } from "../lib/menus";
 
@@ -164,37 +165,11 @@ export function GraphList() {
   const metaPath = useRepo((s) => s.meta?.path ?? null);
   const scrollToId = useRepo((s) => s.scrollToId);
   const scrollNonce = useRepo((s) => s.scrollNonce);
-  const checkout = useRepo((s) => s.checkout);
-  const createBranchFlow = useRepo((s) => s.createBranchFlow);
-  const resetBranchTo = useRepo((s) => s.resetBranchTo);
-  const cherryPickFlow = useRepo((s) => s.cherryPickFlow);
-  const revertFlow = useRepo((s) => s.revertFlow);
-  const mergeBranchFlow = useRepo((s) => s.mergeBranchFlow);
   const summary = useRepo((s) => s.summary);
-  const copyText = useRepo((s) => s.copyText);
-  const copyCommitMessage = useRepo((s) => s.copyCommitMessage);
   const remotes = useRepo((s) => s.remotes);
-  const createTagFlow = useRepo((s) => s.createTagFlow);
-  const checkoutCommitFlow = useRepo((s) => s.checkoutCommitFlow);
-  const compareWithHead = useRepo((s) => s.compareWithHead);
-  const compareCommits = useRepo((s) => s.compareCommits);
   const compare = useRepo((s) => s.compare);
-  const openInteractiveRebase = useRepo((s) => s.openInteractiveRebase);
-  const amendMessageFlow = useRepo((s) => s.amendMessageFlow);
-  const undoCommitFlow = useRepo((s) => s.undoCommitFlow);
+  const compareCommits = useRepo((s) => s.compareCommits);
   const refs = useRepo((s) => s.refs);
-  const renameBranchFlow = useRepo((s) => s.renameBranchFlow);
-  const deleteBranchFlow = useRepo((s) => s.deleteBranchFlow);
-  const setUpstreamFlow = useRepo((s) => s.setUpstreamFlow);
-  const unsetUpstream = useRepo((s) => s.unsetUpstream);
-  const pushBranchFlow = useRepo((s) => s.pushBranchFlow);
-  const fetchForBranch = useRepo((s) => s.fetchForBranch);
-  const rebaseOntoFlow = useRepo((s) => s.rebaseOntoFlow);
-  const checkoutRemote = useRepo((s) => s.checkoutRemote);
-  const pushToRemote = useRepo((s) => s.pushToRemote);
-  const fetchRemoteFlow = useRepo((s) => s.fetchRemoteFlow);
-  const deleteRemoteBranchFlow = useRepo((s) => s.deleteRemoteBranchFlow);
-  const createWorktreeFlow = useRepo((s) => s.createWorktreeFlow);
 
   // 分支子菜单要的两份查表：本地分支 → 上游、远程 ref 拆远端名
   const branchUpstreams = useMemo(() => {
@@ -210,39 +185,8 @@ export function GraphList() {
     target: CommitTarget;
   } | null>(null);
 
-  // 动作包：菜单项由 lib/menus.ts 单点构造（ui-spec §4）；缺席的动作对应项不出现
-  const menuActions: CommitMenuActions = {
-    checkout: (b) => void checkout(b),
-    mergeBranch: (ref) => void mergeBranchFlow(ref),
-    createBranchFrom: (ref, label) => createBranchFlow({ ref, label }),
-    copy: (text, label) => void copyText(text, label),
-    showDetail: (id) => void select(id),
-    copyCommitMessage: (id) => void copyCommitMessage(id),
-    cherryPick: (id) => void cherryPickFlow(id),
-    revert: (id) => void revertFlow(id),
-    resetTo: (id) => resetBranchTo(id),
-    createTag: (id) => createTagFlow(id),
-    checkoutCommit: (id) => void checkoutCommitFlow(id),
-    compareWithHead: (id) => void compareWithHead(id),
-    compareWithSelected: (id) => {
-      if (selectedId && selectedId !== id) void compareCommits(id, selectedId);
-    },
-    interactiveRebase: (id) => openInteractiveRebase(id),
-    amendMessage: (id) => amendMessageFlow(id),
-    undoCommit: (id) => undoCommitFlow(id),
-    renameBranch: (b) => renameBranchFlow(b),
-    deleteBranch: (b) => void deleteBranchFlow(b),
-    setUpstream: (b) => setUpstreamFlow(b),
-    unsetUpstream: (b) => void unsetUpstream(b),
-    pushBranch: (b) => void pushBranchFlow(b),
-    fetchForBranch: (b) => void fetchForBranch(b),
-    rebaseOnto: (ref) => void rebaseOntoFlow(ref),
-    checkoutRemote: (full, branch) => void checkoutRemote(full, branch),
-    pushToRemote: (remote, branch) => void pushToRemote(remote, branch),
-    fetch: (remote) => void fetchRemoteFlow(remote),
-    deleteRemoteBranch: (remote, branch) => void deleteRemoteBranchFlow(remote, branch),
-    worktreeFrom: (b) => createWorktreeFlow(b),
-  };
+  // 动作包：由 lib/menus 单点绑定 store
+  const menuActions = bindRepoMenuActions(useRepo.getState).commit;
 
   const openCommitMenu = (e: React.MouseEvent, commit: CommitEntry) => {
     e.preventDefault();
@@ -336,7 +280,8 @@ export function GraphList() {
         st.fileHistoryPath ||
         st.interactiveRebaseOnto ||
         st.conflictDialogOpen ||
-        st.worktreeDialog
+        st.worktreeDialog ||
+        useAppearance.getState().settingsOpen
       ) {
         return;
       }
@@ -394,21 +339,10 @@ export function GraphList() {
   }, []);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Enter") return;
+    // ArrowUp / ArrowDown 已由上方 window keydown 统一处理（避免容器聚焦时双重触发跳行）
+    if (e.key !== "Enter") return;
     e.preventDefault();
-    if (e.key === "Enter") {
-      (document.getElementById("detail-panel") as HTMLElement | null)?.focus();
-      return;
-    }
-    const idx = rows.findIndex((c) => c.id === selectedId);
-    const next =
-      e.key === "ArrowDown"
-        ? Math.min(rows.length - 1, idx + 1)
-        : Math.max(0, idx <= 0 ? 0 : idx - 1);
-    if (rows.length && next !== idx) {
-      select(rows[next].id);
-      virtualizer.scrollToIndex(next, { align: "auto" });
-    }
+    (document.getElementById("detail-panel") as HTMLElement | null)?.focus();
   };
 
   return (

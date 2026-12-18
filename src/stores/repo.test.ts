@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EMPTY_LOG_FILTER, filterCommits, REPO_CHANGE_SUPPRESS_MS, useRepo } from "./repo";
+import {
+  EMPTY_LOG_FILTER,
+  emptyRepoSessionState,
+  filterCommits,
+  REPO_CHANGE_SUPPRESS_MS,
+  useRepo,
+} from "./repo";
 import { authorPattern } from "../lib/filterMenu";
 import type { CommitEntry, RepoStatus, WorktreeEntry } from "../lib/types";
 
@@ -11,6 +17,8 @@ vi.mock("../lib/ipc", () => {
     removeRecent: vi.fn(async () => {}),
     pickDirectory: vi.fn(),
     openRepo: vi.fn(),
+    cloneRepo: vi.fn(),
+    initRepo: vi.fn(),
     getLog: vi.fn(),
     getUserIdentity: vi.fn(async () => ({ name: null, email: null })),
     getCommitDetail: vi.fn(),
@@ -119,35 +127,17 @@ beforeEach(() => {
         language: "auto",
       },
     },
+    ...emptyRepoSessionState(),
     meta: null,
-    commits: [],
-    logDone: false,
-    loadingMore: false,
-    selectedId: null,
-    detail: null,
-    detailLoading: false,
-    openFiles: [],
-    detailFile: null,
-    status: null,
-    summary: null,
-    refs: [],
-    filter: "",
-    logFilter: { ...EMPTY_LOG_FILTER },
-    identity: null,
-    authorStats: [],
+    openTabs: [],
+    tabSnapshots: {},
     toasts: [],
-    dialog: null,
-    conflictView: null,
-    conflictChoices: {},
-    conflictSuggestions: {},
-    conflictAi: { path: null, loading: false, batch: null, failures: [] },
-    conflictDialogOpen: false,
+    writeBusy: false,
     // 刷新闸门与写后抑制窗口：上一个用例若留下在飞的刷新，这里必须复位
     refreshBusy: false,
     refreshDirty: false,
     refreshHeavy: false,
     refreshWaiters: [],
-    lastWriteAt: 0,
   });
 });
 
@@ -1295,6 +1285,25 @@ describe("冲突解决视图与逐块取舍（二阶段票 02/03）", () => {
 
   it("chooseConflictSide：按三方合并模型重拼写回并刷新视图内容", async () => {
     withConflict();
+    const initial = "h\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> f\ntail\n";
+    vi.mocked(ipc.readWorktreeFile).mockResolvedValueOnce(initial);
+    useRepo.setState({
+      conflictView: {
+        path: "a.txt",
+        versions: { base: "h\nb\ntail\n", ours: "h\nours\ntail\n", theirs: "h\ntheirs\ntail\n" },
+        result: initial,
+        loading: false,
+      },
+    });
+    await useRepo.getState().chooseConflictSide("a.txt", 0, "theirs");
+    expect(ipc.writeWorktreeFile).toHaveBeenCalledWith("a.txt", "h\ntheirs\ntail\n");
+    expect(useRepo.getState().conflictView?.result).toBe("h\ntheirs\ntail\n");
+    expect(useRepo.getState().conflictChoices["a.txt"]).toEqual({ 0: "theirs" });
+  });
+
+  it("chooseConflictSide：文件在外部被修改时先弹窗确认，避免静默覆盖", async () => {
+    withConflict();
+    vi.mocked(ipc.readWorktreeFile).mockResolvedValueOnce("externally edited\n");
     useRepo.setState({
       conflictView: {
         path: "a.txt",
@@ -1304,9 +1313,8 @@ describe("冲突解决视图与逐块取舍（二阶段票 02/03）", () => {
       },
     });
     await useRepo.getState().chooseConflictSide("a.txt", 0, "theirs");
-    expect(ipc.writeWorktreeFile).toHaveBeenCalledWith("a.txt", "h\ntheirs\ntail\n");
-    expect(useRepo.getState().conflictView?.result).toBe("h\ntheirs\ntail\n");
-    expect(useRepo.getState().conflictChoices["a.txt"]).toEqual({ 0: "theirs" });
+    expect(ipc.writeWorktreeFile).not.toHaveBeenCalled();
+    expect(useRepo.getState().dialog?.title).toBe("文件已在外部修改");
   });
 
   // ── AI 冲突建议：建议只进内存，应用才写盘 ──
@@ -2844,5 +2852,113 @@ describe("刷新编排：单飞合并 / 档位 / 分流 / 写后抑制（工单 
     useRepo.getState().applyRepoChange({ index: false, refs: true, head: false, worktree: false, worktrees: false });
     await flush();
     expect(asMock(ipc.getLog)).toHaveBeenCalledTimes(1); // B 仓库的第一个事件照常刷新
+  });
+});
+
+describe("写协调器与仓库会话统一（架构深化验证）", () => {
+  const seedMeta = { name: "demo", path: "D:/demo", branch: "main" };
+  const seed = () => {
+    useRepo.setState({
+      meta: seedMeta,
+      openTabs: [{ ...seedMeta }],
+      summary: { branch: "main", upstream: null, ahead: 0, behind: 0 },
+      commits: [c("aaa1111", "feat: one")],
+    });
+    vi.mocked(ipc.getLog).mockResolvedValue({ commits: [c("aaa1111", "feat: one")], done: true });
+    vi.mocked(ipc.getStatus).mockResolvedValue({ branch: "main", staged: [], unstaged: [], unmerged: [], operation: null });
+    vi.mocked(ipc.getBranchSummary).mockResolvedValue({ branch: "main", upstream: null, ahead: 0, behind: 0 });
+    vi.mocked(ipc.stashList).mockResolvedValue([]);
+    vi.mocked(ipc.listRemotes).mockResolvedValue([]);
+    vi.mocked(ipc.listRefs).mockResolvedValue([]);
+    vi.mocked(ipc.listWorktrees).mockResolvedValue([]);
+    vi.mocked(ipc.getConfig).mockResolvedValue({
+      recent_repos: [],
+      theme: "system",
+      ui_font: null,
+      mono_font: null,
+      font_scale: 1,
+      zoom: 1,
+      ai: { enabled: false, provider: "anthropic", base_url: "", model: "", language: "auto" },
+    });
+  };
+
+  it("revertFlow 冲突时只展示 err toast（不误发 ok toast）且仅刷新 1 次", async () => {
+    seed();
+    vi.mocked(ipc.revertCommit).mockRejectedValue({ kind: "CommandFailed", message: "conflict" });
+    vi.mocked(ipc.getStatus)
+      .mockResolvedValueOnce({ branch: "main", staged: [], unstaged: [], unmerged: [], operation: null }) // ensureCleanTree
+      .mockResolvedValue({
+        branch: "main",
+        staged: [],
+        unstaged: [],
+        unmerged: [{ path: "a.ts", status: "U", old_path: null }],
+        operation: "revert",
+      });
+
+    await useRepo.getState().revertFlow("aaa1111");
+    useRepo.getState().dialog!.actions[0].run("", false);
+    await vi.waitFor(() => expect(useRepo.getState().writeBusy).toBe(false));
+    await vi.waitFor(() =>
+      expect(useRepo.getState().toasts.some((t) => t.kind === "err" && t.text.includes("反转提交产生冲突"))).toBe(
+        true,
+      ),
+    );
+    expect(useRepo.getState().toasts.some((t) => t.kind === "ok")).toBe(false);
+    expect(ipc.getLog).toHaveBeenCalledTimes(1);
+  });
+
+  it("mergeBranchFlow 冲突时只展示 err toast（不误发 ok toast）且仅刷新 1 次", async () => {
+    seed();
+    vi.mocked(ipc.mergeRef).mockRejectedValue({ kind: "CommandFailed", message: "conflict" });
+    vi.mocked(ipc.getStatus).mockResolvedValue({
+      branch: "main",
+      staged: [],
+      unstaged: [],
+      unmerged: [{ path: "b.ts", status: "U", old_path: null }],
+      operation: "merge",
+    });
+
+    await useRepo.getState().mergeBranchFlow("feat");
+    useRepo.getState().dialog!.actions[0].run("", false);
+    await vi.waitFor(() =>
+      expect(useRepo.getState().toasts.some((t) => t.kind === "err" && t.text.includes("合并产生冲突"))).toBe(
+        true,
+      ),
+    );
+    expect(useRepo.getState().toasts.some((t) => t.kind === "ok")).toBe(false);
+    expect(ipc.getLog).toHaveBeenCalledTimes(1);
+  });
+
+  it("cloneRepo 与 closeRepo 统一清空全部会话字段，refresh 同步更新标签页分支名", async () => {
+    seed();
+    useRepo.setState({
+      commitDraft: "wip",
+      refs: [{ name: "main", kind: "branch", tip: "aaa1111", upstream: null, time: 0 }],
+      fileHistoryPath: "a.ts",
+      reflogOpen: true,
+      remoteDialogOpen: true,
+    });
+
+    // refresh 后 summary.branch 变化 → openTabs[0].branch 同步更新
+    vi.mocked(ipc.getBranchSummary).mockResolvedValue({ branch: "feat/new", upstream: null, ahead: 0, behind: 0 });
+    await useRepo.getState().refresh();
+    expect(useRepo.getState().openTabs[0].branch).toBe("feat/new");
+
+    // cloneRepo 切换到新仓库：快照旧仓库、清空 refs / draft / 弹窗字段
+    vi.mocked(ipc.cloneRepo).mockResolvedValue({ name: "cloned", path: "D:/cloned", branch: "main" });
+    const err = await useRepo.getState().cloneRepo("https://example.com/a.git", "D:/cloned");
+    expect(err).toBeNull();
+    expect(useRepo.getState().tabSnapshots["D:/demo"]?.commitDraft).toBe("wip");
+    expect(useRepo.getState().commitDraft).toBe("");
+    expect(useRepo.getState().fileHistoryPath).toBeNull();
+    expect(useRepo.getState().reflogOpen).toBe(false);
+    expect(useRepo.getState().remoteDialogOpen).toBe(false);
+
+    // closeRepo 彻底清零
+    useRepo.setState({ fileHistoryPath: "x.ts", reflogOpen: true });
+    useRepo.getState().closeRepo();
+    expect(useRepo.getState().meta).toBeNull();
+    expect(useRepo.getState().fileHistoryPath).toBeNull();
+    expect(useRepo.getState().reflogOpen).toBe(false);
   });
 });

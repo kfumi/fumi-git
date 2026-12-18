@@ -22,7 +22,7 @@ import { Welcome } from "./components/Welcome";
 import { ToastHost } from "./components/ToastHost";
 import { DialogHost } from "./components/DialogHost";
 import { SettingsDialog } from "./components/SettingsDialog";
-import { ConflictDialog } from "./components/ConflictDialog";
+import { ConflictDialog } from "./components/MergeView3";
 import { WorktreeDialog } from "./components/WorktreeDialog";
 import { CloneDialog } from "./components/CloneDialog";
 import { FileHistoryDialog } from "./components/FileHistoryDialog";

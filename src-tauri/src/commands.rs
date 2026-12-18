@@ -22,12 +22,41 @@ pub struct AppState {
     pub config_path: PathBuf,
     pub config: Mutex<AppConfig>,
     pub active: Mutex<Option<GitRepo>>,
-    /// 切换仓库时 drop 旧 watcher 即停止监听
-    pub repo_watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    /// 切换仓库时 drop 旧 RepoWatcher 即停止监听并取消在途防抖线程
+    pub repo_watcher: Mutex<Option<watcher::RepoWatcher>>,
     /// 写操作串行化：异步化后主线程不再冻结，前端 writeBusy 挡不住已排队的调用
     pub write_lock: Arc<std::sync::Mutex<()>>,
     /// 进行中的 AI 生成：request_id → 取消标志。生成结束（成功 / 失败 / 取消）一律移除。
     pub ai_cancels: Mutex<HashMap<u64, Arc<AtomicBool>>>,
+}
+
+/// RAII 取消登记守卫：保证无论正常返回、错误还是 panic 都会从 `ai_cancels` 移除条目。
+struct CancelGuard<'a> {
+    map: &'a Mutex<HashMap<u64, Arc<AtomicBool>>>,
+    id: u64,
+    flag: Arc<AtomicBool>,
+}
+
+impl<'a> CancelGuard<'a> {
+    fn register(map: &'a Mutex<HashMap<u64, Arc<AtomicBool>>>, id: u64) -> Self {
+        let flag = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = map.lock() {
+            guard.insert(id, Arc::clone(&flag));
+        }
+        Self { map, id, flag }
+    }
+
+    fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.flag)
+    }
+}
+
+impl Drop for CancelGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.map.lock() {
+            guard.remove(&self.id);
+        }
+    }
 }
 
 /// operation 字符串 → 枚举（abort/continue 共用）
@@ -105,11 +134,8 @@ pub fn get_app_config(state: State<'_, AppState>) -> AppConfig {
 
 #[tauri::command]
 pub fn set_theme(state: State<'_, AppState>, mode: String) -> Result<(), String> {
-    if !matches!(mode.as_str(), "dark" | "light" | "system") {
-        return Err(format!("非法主题：{mode}"));
-    }
     if let Ok(mut cfg) = state.config.lock() {
-        cfg.theme = mode;
+        cfg.set_theme(&mode)?;
     }
     save_config(&state);
     Ok(())
@@ -125,17 +151,8 @@ pub fn set_appearance(
     font_scale: f32,
     zoom: f32,
 ) -> Result<(), String> {
-    if !(0.8..=1.4).contains(&font_scale) {
-        return Err(format!("字号比例越界：{font_scale}"));
-    }
-    if !(0.5..=2.0).contains(&zoom) {
-        return Err(format!("缩放比例越界：{zoom}"));
-    }
     if let Ok(mut cfg) = state.config.lock() {
-        cfg.ui_font = ui_font.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-        cfg.mono_font = mono_font.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-        cfg.font_scale = font_scale;
-        cfg.zoom = zoom;
+        cfg.set_appearance(ui_font, mono_font, font_scale, zoom)?;
     }
     save_config(&state);
     Ok(())
@@ -144,9 +161,8 @@ pub fn set_appearance(
 /// 持久化外部打开仓库的默认程序（vscode / cursor / file_explorer / terminal / git_bash）。
 #[tauri::command]
 pub fn set_default_open_target(state: State<'_, AppState>, target: String) -> Result<(), String> {
-    let parsed = OpenTarget::parse(&target).map_err(|e| e.to_string())?;
     if let Ok(mut cfg) = state.config.lock() {
-        cfg.default_open_target = parsed.as_str().to_string();
+        cfg.set_default_open_target(&target)?;
     }
     save_config(&state);
     Ok(())
@@ -1044,15 +1060,8 @@ pub async fn generate_commit_message(
     let cfg = read_ai_config(&state);
     let key = require_ready(&cfg)?;
 
-    let cancel = Arc::new(AtomicBool::new(false));
-    if let Ok(mut map) = state.ai_cancels.lock() {
-        map.insert(request_id, Arc::clone(&cancel));
-    }
-    // 无论走哪条返回路径都要清理登记，否则表会一直长
-    let result = run_generation(&state, &cfg, &key, amend, cancel, &on_event).await;
-    if let Ok(mut map) = state.ai_cancels.lock() {
-        map.remove(&request_id);
-    }
+    let _guard = CancelGuard::register(&state.ai_cancels, request_id);
+    let result = run_generation(&state, &cfg, &key, amend, _guard.flag(), &on_event).await;
     match &result {
         Ok(()) => {
             let _ = on_event.send(AiChunk::Done);
@@ -1168,20 +1177,10 @@ pub async fn suggest_conflict_resolutions(
     };
     let prompt = ai::build_conflict_prompt(&path, &regions, language);
 
-    // 取消登记与提交信息生成共用同一张表：用户切走文件时同样要能中断
-    let cancel = Arc::new(AtomicBool::new(false));
-    if let Ok(mut map) = state.ai_cancels.lock() {
-        map.insert(request_id, Arc::clone(&cancel));
-    }
-    let result = ai::complete(&cfg, &key, &prompt).await;
-    if let Ok(mut map) = state.ai_cancels.lock() {
-        map.remove(&request_id);
-    }
-    // 请求已发出，取消只在「回来之后」生效：结果直接丢弃，用户看不到半份建议
-    if cancel.load(Ordering::SeqCst) {
-        return Err(AiError::Cancelled("已停止生成".into()));
-    }
-    let raw = result?;
+    // 取消登记与提交信息生成共用同一张表：用户切走文件时立即中断在途 HTTP 请求
+    let _guard = CancelGuard::register(&state.ai_cancels, request_id);
+    let cancel = _guard.flag();
+    let raw = ai::complete(&cfg, &key, &prompt, Some(cancel)).await?;
     ai::parse_conflict_suggestions(&raw, &valid).map_err(AiError::Api)
 }
 

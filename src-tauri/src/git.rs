@@ -2238,14 +2238,30 @@ pub fn continue_operation(
                     st.unmerged.len()
                 )));
             }
-            repo.run(&["-c", "core.editor=true", op.as_str(), "--continue"])?;
+            let out = spawn_git_env(
+                Some(&repo.root),
+                &["-c", "core.editor=true", op.as_str(), "--continue"],
+                None,
+                &[("GIT_EDITOR", "true")],
+            )?;
+            if !out.success {
+                return Err(GitError::CommandFailed(out.stderr.trim().to_string()));
+            }
             Ok("已完成".into())
         }
         Some("skip") => {
             if op != Operation::Rebase {
                 return Err(GitError::CommandFailed("该操作不支持跳过".into()));
             }
-            repo.run(&["-c", "core.editor=true", "rebase", "--skip"])?;
+            let out = spawn_git_env(
+                Some(&repo.root),
+                &["-c", "core.editor=true", "rebase", "--skip"],
+                None,
+                &[("GIT_EDITOR", "true")],
+            )?;
+            if !out.success {
+                return Err(GitError::CommandFailed(out.stderr.trim().to_string()));
+            }
             Ok("已跳过本次提交".into())
         }
         Some(_) => Err(GitError::CommandFailed("非法动作".into())),

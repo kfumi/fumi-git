@@ -23,19 +23,18 @@ import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { FilterBar } from "./FilterBar";
 import { OpenTargetButton } from "./OpenTargetButton";
 import {
+  bindRepoMenuActions,
   DETACHED_HINT,
   detachedHead,
   branchMenu as branchRowMenu,
   remoteMenu as remoteRowMenu,
   repoMenu as buildRepoMenu,
 } from "../lib/menus";
+import { splitRemoteRef } from "../lib/refs";
 import { useRepo } from "../stores/repo";
 import { useTheme } from "../theme";
 import { useAppearance } from "../appearance";
 import type { ThemeMode } from "../lib/types";
-
-/** origin/feat/x → feat/x（远端名之后的剩余段） */
-const stripRemote = (fullName: string) => fullName.split("/").slice(1).join("/");
 
 const MODES: ThemeMode[] = ["dark", "light", "system"];
 
@@ -67,20 +66,7 @@ export function Toolbar() {
   const refs = useRepo((s) => s.refs);
   const checkout = useRepo((s) => s.checkout);
   const createBranchFlow = useRepo((s) => s.createBranchFlow);
-  const deleteBranchFlow = useRepo((s) => s.deleteBranchFlow);
-  const renameBranchFlow = useRepo((s) => s.renameBranchFlow);
-  const mergeBranchFlow = useRepo((s) => s.mergeBranchFlow);
-  const copyText = useRepo((s) => s.copyText);
   const copyRemoteUrl = useRepo((s) => s.copyRemoteUrl);
-  const checkoutRemote = useRepo((s) => s.checkoutRemote);
-  const pushToRemote = useRepo((s) => s.pushToRemote);
-  const fetchRemoteFlow = useRepo((s) => s.fetchRemoteFlow);
-  const deleteRemoteBranchFlow = useRepo((s) => s.deleteRemoteBranchFlow);
-  const rebaseOntoFlow = useRepo((s) => s.rebaseOntoFlow);
-  const setUpstreamFlow = useRepo((s) => s.setUpstreamFlow);
-  const unsetUpstream = useRepo((s) => s.unsetUpstream);
-  const pushBranchFlow = useRepo((s) => s.pushBranchFlow);
-  const fetchForBranch = useRepo((s) => s.fetchForBranch);
   const pushToFlow = useRepo((s) => s.pushToFlow);
   const pushAllRemotesFlow = useRepo((s) => s.pushAllRemotesFlow);
   const refresh = useRepo((s) => s.refresh);
@@ -161,31 +147,8 @@ export function Toolbar() {
     return items;
   };
 
-  // 分支右键动作集：与侧栏共用同一构建（lib/menus 单点定义），全量接线
-  const localActions = {
-    checkout: (b: string) => void checkout(b),
-    mergeBranch: (r: string) => void mergeBranchFlow(r),
-    createBranchFrom: (ref: string, label: string) => createBranchFlow({ ref, label }),
-    copy: (text: string, label: string) => void copyText(text, label),
-    renameBranch: (b: string) => renameBranchFlow(b),
-    deleteBranch: (b: string) => void deleteBranchFlow(b),
-    rebaseOnto: (r: string) => void rebaseOntoFlow(r),
-    setUpstream: (b: string) => setUpstreamFlow(b),
-    unsetUpstream: (b: string) => void unsetUpstream(b),
-    pushBranch: (b: string) => void pushBranchFlow(b),
-    fetchForBranch: (b: string) => void fetchForBranch(b),
-  };
-  const remoteActions = {
-    checkout: localActions.checkout,
-    mergeBranch: localActions.mergeBranch,
-    createBranchFrom: localActions.createBranchFrom,
-    copy: localActions.copy,
-    rebaseOnto: localActions.rebaseOnto,
-    checkoutRemote: (full: string, branch: string) => void checkoutRemote(full, branch),
-    pushToRemote: (remote: string, branch: string) => void pushToRemote(remote, branch),
-    fetch: (remote?: string) => void fetchRemoteFlow(remote),
-    deleteRemoteBranch: (remote: string, branch: string) => void deleteRemoteBranchFlow(remote, branch),
-  };
+  // 分支右键动作集：由 lib/menus 单点绑定 store，与侧栏 / 图谱共用，消除漏接漂移
+  const { branch: localActions, remote: remoteActions } = bindRepoMenuActions(useRepo.getState);
 
   // 分支下拉面板：本地 / 远程两组，左键行 = 切换，右键行 = 该分支操作菜单
   const branchPanelItems = (): MenuItem[] => {
@@ -222,7 +185,7 @@ export function Toolbar() {
           title: `${e.name} → ${e.tip.slice(0, 7)}`,
           // 左键 = git switch 的 DWIM 显式化：同名本地分支直接切，否则弹「新建分支」预填短名、以其 tip 为起点
           onSelect: () => {
-            const local = stripRemote(e.name);
+            const [, local] = splitRemoteRef(e.name, remotes);
             if (local && localNames.has(local)) void checkout(local);
             else createBranchFlow({ ref: e.tip, label: `远程分支 ${e.name}` }, local);
           },
@@ -240,10 +203,10 @@ export function Toolbar() {
     const detachedNow = detachedHead(summary) !== null;
     const localNames = new Set(refs.filter((e) => e.kind === "branch").map((e) => e.name));
     if (rowMenu.remote) {
-      const branch = stripRemote(rowMenu.branch);
+      const [remote, branch] = splitRemoteRef(rowMenu.branch, remotes);
       return remoteRowMenu(
         {
-          remote: rowMenu.branch.split("/")[0],
+          remote,
           branch,
           full: rowMenu.branch,
           hasLocal: localNames.has(branch),

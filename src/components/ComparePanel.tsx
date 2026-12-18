@@ -2,6 +2,7 @@
 // 文件行复用提交详情的 FileRow、patch 复用 DiffView —— 不复制一份解析/着色实现。
 import { useState } from "react";
 import { useRepo } from "../stores/repo";
+import { bindRepoMenuActions, fileExternalMenu } from "../lib/menus";
 import type { FileStat } from "../lib/types";
 import { DiffView } from "./DiffView";
 import { FileRow } from "./StagePanel";
@@ -9,11 +10,7 @@ import { ContextMenu } from "./ContextMenu";
 
 export function ComparePanel() {
   const compare = useRepo((s) => s.compare);
-  const revealFile = useRepo((s) => s.revealFile);
-  const openWorktreeFileWith = useRepo((s) => s.openWorktreeFileWith);
-  const openInEditor = useRepo((s) => s.openInEditor);
-  const openFileHistory = useRepo((s) => s.openFileHistory);
-  const copyText = useRepo((s) => s.copyText);
+  const fileActions = bindRepoMenuActions(useRepo.getState).file;
   const [fileMenu, setFileMenu] = useState<{ x: number; y: number; file: FileStat } | null>(null);
   if (!compare) return null;
   const { base, head, data, loading } = compare;
@@ -59,40 +56,7 @@ export function ComparePanel() {
                 <ContextMenu
                   x={fileMenu.x}
                   y={fileMenu.y}
-                  items={[
-                    {
-                      label: "在资源管理器中定位",
-                      disabled: fileMenu.file.status === "D",
-                      onSelect: () => void revealFile(fileMenu.file.path),
-                    },
-                    {
-                      label: "用外部编辑器打开",
-                      disabled: fileMenu.file.status === "D",
-                      submenu: [
-                        {
-                          label: "VS Code",
-                          onSelect: () => void openWorktreeFileWith(fileMenu.file.path, "vscode"),
-                        },
-                        {
-                          label: "Cursor",
-                          onSelect: () => void openWorktreeFileWith(fileMenu.file.path, "cursor"),
-                        },
-                        {
-                          label: "系统默认程序",
-                          onSelect: () => void openInEditor(fileMenu.file.path),
-                        },
-                      ],
-                    },
-                    {
-                      label: "查看此文件历史",
-                      onSelect: () => openFileHistory(fileMenu.file.path),
-                    },
-                    { kind: "separator" },
-                    {
-                      label: "复制文件路径",
-                      onSelect: () => void copyText(fileMenu.file.path, "文件路径"),
-                    },
-                  ]}
+                  items={fileExternalMenu(fileMenu.file.path, fileMenu.file.status !== "D", fileActions)}
                   onClose={() => setFileMenu(null)}
                 />
               )}

@@ -5,6 +5,7 @@ import { useRepo } from "../stores/repo";
 import { useTheme } from "../theme";
 import { useAppearance } from "../appearance";
 import { OPEN_TARGET_OPTIONS } from "../lib/openTargets";
+import { detachedHead } from "../lib/menus";
 
 interface PaletteItem {
   id: string;
@@ -55,24 +56,29 @@ export function CommandPalette() {
     const out: PaletteItem[] = [];
 
     if (meta) {
-      // 1) Git 常用操作
+      const detached = detachedHead(summary) !== null;
+      // 1) Git 常用操作（分离 HEAD 下不提供 pull / push，与工具栏守卫保持一致）
+      if (!detached) {
+        out.push(
+          {
+            id: "op:pull",
+            group: "Git 操作",
+            label: "拉取（Pull）",
+            hint: "git pull",
+            keywords: "pull laqu 拉取 同步",
+            run: () => void remote("pull"),
+          },
+          {
+            id: "op:push",
+            group: "Git 操作",
+            label: "推送（Push）",
+            hint: "git push",
+            keywords: "push tuisong 推送 同步",
+            run: () => void remote("push"),
+          },
+        );
+      }
       out.push(
-        {
-          id: "op:pull",
-          group: "Git 操作",
-          label: "拉取（Pull）",
-          hint: "git pull",
-          keywords: "pull laqu 拉取 同步",
-          run: () => void remote("pull"),
-        },
-        {
-          id: "op:push",
-          group: "Git 操作",
-          label: "推送（Push）",
-          hint: "git push",
-          keywords: "push tuisong 推送 同步",
-          run: () => void remote("push"),
-        },
         {
           id: "op:fetch",
           group: "Git 操作",

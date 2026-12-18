@@ -2,7 +2,6 @@
 // IPC 返回视为类型化契约（见 docs/agents 域规则），本模块是前端唯一业务状态源。
 import { create } from "zustand";
 import { asAiError, asGitError, ipc } from "../lib/ipc";
-import { parseConflictBlocks } from "../lib/conflict";
 import {
   aiConflictEligibility,
   batchRegions,
@@ -11,7 +10,14 @@ import {
   suggestionCoverage,
   suggestionsToChoices,
 } from "../lib/aiConflict";
-import { buildMergedContent, merge3, type ConflictRegion, type MergeChoice } from "../lib/merge3";
+import {
+  buildMergedContent,
+  hasConflictMarkers,
+  merge3,
+  type ConflictRegion,
+  type MergeChoice,
+  type MergedFile,
+} from "../lib/merge3";
 import { authorStatsOf, type AuthorStat } from "../lib/filterMenu";
 import { aiErrorText, useAi } from "./ai";
 import type {
@@ -194,14 +200,17 @@ interface RepoState {
   /** 锁定工作树（可选原因） */
   lockWorktreeFlow: (entry: WorktreeEntry) => void;
   unlockWorktree: (entry: WorktreeEntry) => Promise<void>;
+  /** 新建工作树并按需切换；失败返回错误文案，成功返回 null */
+  addWorktree: (target: string, branch: string, openAfter: boolean) => Promise<string | null>;
   /** 清理失效工作树条目（目录已被删除的那些） */
   pruneWorktreesFlow: () => void;
   /** 正在查看的 stash 条目及其 diff；null = 收起 */
   stashView: { index: number; patch: string | null; loading: boolean } | null;
-  /** 冲突解决视图：{ 路径, 三方版本, 工作区结果原文 }；null = 收起 */
+  /** 冲突解决视图：{ 路径, 三方版本, 缓存的三方合并模型, 工作区结果原文 }；null = 收起 */
   conflictView: {
     path: string;
     versions: ConflictVersions | null;
+    merged?: MergedFile | null;
     result: string | null;
     loading: boolean;
   } | null;
@@ -544,6 +553,7 @@ async function dirtyFiles(): Promise<string[]> {
  * （破坏性主动作必须 `proceedKind: "danger"`，否则 Enter 会误触）。
  */
 async function guardDirtyTree(
+  set: (partial: Partial<RepoState>) => void,
   get: () => RepoState,
   opts: {
     title: string;
@@ -575,13 +585,17 @@ async function guardDirtyTree(
         kind: "ghost",
         run: () => {
           void (async () => {
-            try {
-              await ipc.stashPush(opts.stashMessage);
-              get().pushToast("ok", "改动已存入贮藏，可随时恢复");
-              await opts.proceed();
-            } catch (e) {
-              get().pushToast("err", await errText(e));
-            }
+            const ok = await runWrite(
+              set,
+              get,
+              "贮藏中…",
+              "改动已存入贮藏，可随时恢复",
+              async () => {
+                await ipc.stashPush(opts.stashMessage);
+              },
+              { refresh: "none" },
+            );
+            if (ok) await opts.proceed();
           })();
         },
       },
@@ -612,10 +626,24 @@ function markWrite(set: (partial: Partial<RepoState>) => void): void {
   set({ lastWriteAt: Date.now() });
 }
 
+interface WriteOptions {
+  /** 成功后刷新方式；默认 "full"，快速局部写入可用 "light" 或由调用方自行刷新的 "none" */
+  refresh?: "full" | "light" | "none";
+  /** 失败时先刷新仓库状态（用于合并/变基/拣选/反转/stash 恢复等冲突分类） */
+  refreshOnError?: boolean;
+  /**
+   * 失败时自定义 toast 处理：
+   * - 返回 string：用该文案更新 busy toast 为 err
+   * - 返回 null：调用方已自行处理（如 dismiss + 弹引导框），不再更新 toast
+   * - 返回 undefined：回退到默认 errText(e)
+   */
+  onError?: (e: unknown, toastId: number) => Promise<string | null | void> | string | null | void;
+}
+
 /**
- * 通用写操作包裹（US31）：writeBusy 期间拒绝新写操作；
- * busy 提示就地转场为 op 返回的文案（ok）或结构化错误（err），完成后刷新；
- * 返回是否成功——调用方据此决定要不要补后续提示，避免失败后仍发成功语义的 toast。
+ * 统一 Git 写协调器（Write Coordinator）：
+ * 所有会修改仓库状态的写入都经由此处，集中负责 writeBusy 串行守卫、
+ * 写后 watcher 抑制戳（markWrite）、busy→ok/err toast 转场与冲突感知刷新。
  */
 async function runWrite(
   set: (partial: Partial<RepoState>) => void,
@@ -623,24 +651,84 @@ async function runWrite(
   busyText: string,
   okText: string,
   op: () => Promise<string | void>,
+  opts?: WriteOptions,
 ): Promise<boolean> {
   if (get().writeBusy) {
     get().pushToast("err", "有操作正在进行中，请稍候");
     return false;
   }
   set({ writeBusy: true });
-  const id = get().pushToast("busy", busyText);
+  const id = busyText ? get().pushToast("busy", busyText) : null;
+  const finishToast = (kind: "ok" | "err", text: string) => {
+    if (!text) {
+      if (id !== null) get().dismissToast(id);
+      return;
+    }
+    if (id !== null) get().updateToast(id, { kind, text });
+    else get().pushToast(kind, text);
+  };
+  const refreshMode = opts?.refresh ?? "full";
   try {
     const msg = await op();
     // 抑制窗口的起点是 git 操作刚落幕这一刻（不能放 finally：那会把起点推后一个刷新时长）
     markWrite(set);
-    get().updateToast(id, { kind: "ok", text: typeof msg === "string" && msg ? msg : okText });
-    await get().refresh();
+    finishToast("ok", typeof msg === "string" && msg ? msg : okText);
+    if (refreshMode === "full") await get().refresh();
+    else if (refreshMode === "light") await get().refreshLight();
     return true;
   } catch (e) {
     markWrite(set); // 失败也可能写了 .git（冲突留下的 MERGE_HEAD 等）
-    get().updateToast(id, { kind: "err", text: await errText(e) });
+    if (opts?.refreshOnError) await get().refresh();
+    set({ writeBusy: false }); // 写操作本身已结束，允许 onError 引导后续写流（如 mergeUpstreamFlow）
+    const custom = opts?.onError ? await opts.onError(e, id ?? -1) : undefined;
+    if (custom === null) return false;
+    finishToast("err", typeof custom === "string" ? custom : await errText(e));
     return false;
+  } finally {
+    set({ writeBusy: false });
+  }
+}
+
+interface FormWriteOptions {
+  /** 成功后、刷新前钩子（例如先关闭独立弹窗） */
+  beforeRefresh?: () => void;
+  /** 刷新方式；默认 "full" */
+  refresh?: "full" | "light" | "none";
+  /** 刷新后钩子（返回 true 表示已自行提示，跳过默认 okText toast） */
+  afterRefresh?: (msg: string | void) => boolean | void | Promise<boolean | void>;
+  /** 失败时直接返回 GitError.message 而不加「操作失败：」前缀 */
+  rawErrorMessage?: boolean;
+}
+
+/**
+ * 表单/对话框写协调器：与 runWrite 共用同一 writeBusy 锁与 markWrite 抑制语义，
+ * 失败时不弹全局 toast，而是把错误文案返回给对话框内联展示；成功返回 null。
+ */
+async function runFormWrite(
+  set: (partial: Partial<RepoState>) => void,
+  get: () => RepoState,
+  okText: string,
+  op: () => Promise<string | void>,
+  opts?: FormWriteOptions,
+): Promise<string | null> {
+  if (get().writeBusy) return "有操作正在进行中，请稍候";
+  set({ writeBusy: true });
+  const refreshMode = opts?.refresh ?? "full";
+  try {
+    const msg = await op();
+    markWrite(set);
+    opts?.beforeRefresh?.();
+    if (refreshMode === "full") await get().refresh();
+    else if (refreshMode === "light") await get().refreshLight();
+    const handled = await opts?.afterRefresh?.(msg);
+    if (!handled) {
+      const text = typeof msg === "string" && msg ? msg : okText;
+      if (text) get().pushToast("ok", text);
+    }
+    return null;
+  } catch (e) {
+    markWrite(set);
+    return opts?.rawErrorMessage ? (await asGitError(e)).message : await errText(e);
   } finally {
     set({ writeBusy: false });
   }
@@ -727,6 +815,211 @@ function pruneViews(set: (partial: Partial<RepoState>) => void, get: () => RepoS
   }
 }
 
+/**
+ * 仓库会话初始态工厂：open / clone / init / close 及测试 reset 共用同一份清单，
+ * 避免新增字段后 4 处复位各自漂移。
+ */
+export function emptyRepoSessionState() {
+  return {
+    commits: [] as CommitEntry[],
+    logDone: false,
+    loadingMore: false,
+    mainTab: "changes" as "changes" | "history",
+    selectedId: null as string | null,
+    detail: null as CommitDetail | null,
+    detailLoading: false,
+    openFiles: [] as string[],
+    detailFile: null as string | null,
+    workFile: null as string | null,
+    workStaged: false,
+    workDiff: null as string | null,
+    workDiffLoading: false,
+    commitDraft: "",
+    commitAmend: false,
+    graphScrollTop: 0,
+    status: null as RepoStatus | null,
+    summary: null as BranchSummary | null,
+    remotes: [] as string[],
+    refs: [] as RefEntry[],
+    filter: "",
+    logFilter: { ...EMPTY_LOG_FILTER } as LogFilter,
+    identity: null as UserIdentity | null,
+    authorStats: [] as AuthorStat[],
+    dialog: null as DialogDesc | null,
+    stashes: [] as StashEntry[],
+    worktrees: [] as WorktreeEntry[],
+    worktreeDialog: null as { prefillBranch?: string } | null,
+    stashView: null as { index: number; patch: string | null; loading: boolean } | null,
+    conflictView: null as {
+      path: string;
+      versions: ConflictVersions | null;
+      merged?: MergedFile | null;
+      result: string | null;
+      loading: boolean;
+    } | null,
+    conflictChoices: {} as Record<string, Record<number, MergeChoice>>,
+    conflictSuggestions: {} as Record<string, ConflictSuggestion[]>,
+    conflictAi: {
+      path: null as string | null,
+      loading: false,
+      batch: null as { done: number; total: number } | null,
+      failures: [] as { path: string; message: string }[],
+    },
+    conflictDialogOpen: false,
+    compare: null as {
+      base: string;
+      head: string;
+      data: CompareResult | null;
+      loading: boolean;
+    } | null,
+    fileHistoryPath: null as string | null,
+    interactiveRebaseOnto: null as string | null,
+    reflogOpen: false,
+    remoteDialogOpen: false,
+    cloneDialog: false,
+    commandPaletteOpen: false,
+    // 换仓库即清抑制窗口：上一个仓库的写操作绝不能压掉新仓库的第一轮 watcher 刷新
+    lastWriteAt: 0,
+  };
+}
+
+/**
+ * 冲突选区统一落盘路径（手动选边与 AI 建议应用共用）：
+ * 使用缓存的 MergedFile 重拼内容，落盘前重读磁盘防覆盖外部编辑，失败时回滚选区。
+ */
+async function writeConflictChoices(
+  set: (partial: Partial<RepoState>) => void,
+  get: () => RepoState,
+  path: string,
+  nextChoices: Record<number, MergeChoice>,
+  opts: {
+    overwriteMessage: string;
+    overwriteLabel: string;
+    afterWrite?: () => void;
+  },
+): Promise<void> {
+  if (get().writeBusy) {
+    get().pushToast("err", "有操作正在进行中，请稍候");
+    return;
+  }
+  const cv = get().conflictView;
+  if (!cv || cv.path !== path || !cv.versions) return;
+  const file = cv.merged ?? merge3(cv.versions.base, cv.versions.ours, cv.versions.theirs);
+  const next = buildMergedContent(file, nextChoices);
+
+  const commitWrite = async () => {
+    const prev = get().conflictChoices[path] ?? {};
+    set({ conflictChoices: { ...get().conflictChoices, [path]: nextChoices } });
+    try {
+      await ipc.writeWorktreeFile(path, next);
+      if (get().conflictView?.path === path) {
+        set({ conflictView: { ...get().conflictView!, result: next } });
+      }
+      opts.afterWrite?.();
+    } catch (e) {
+      set({ conflictChoices: { ...get().conflictChoices, [path]: prev } });
+      get().pushToast("err", await errText(e));
+    }
+  };
+
+  // 落盘前重读磁盘：用户在外部编辑器改过就不能静默覆盖
+  let disk: string | null = null;
+  try {
+    disk = await ipc.readWorktreeFile(path);
+  } catch {
+    // 读不到不阻断：至少保证写回的内容是合法冲突态
+  }
+  if (disk !== null && cv.result !== null && disk !== cv.result) {
+    get().openDialog({
+      title: "文件已在外部修改",
+      message: opts.overwriteMessage,
+      actions: [
+        {
+          label: opts.overwriteLabel,
+          kind: "danger",
+          run: () => void commitWrite(),
+        },
+      ],
+    });
+    return;
+  }
+  await commitWrite();
+}
+
+function invalidateSessionTokens(): void {
+  ++logToken;
+  ++conflictAiSeq;
+  useAi.getState().reset();
+}
+
+/**
+ * 统一仓库会话激活（open / clone / init 共用）：
+ * 负责快照上一个标签页、作废旧代次请求、同步 openTabs、统一复位会话字段并刷新。
+ */
+async function activateRepoSession(
+  set: (partial: Partial<RepoState>) => void,
+  get: () => RepoState,
+  meta: RepoMeta,
+  opts?: { restoreSnapshot?: boolean },
+): Promise<void> {
+  const prev = get();
+  const nextSnapshots = { ...prev.tabSnapshots };
+  if (prev.meta && prev.meta.path !== meta.path) {
+    nextSnapshots[prev.meta.path] = {
+      mainTab: prev.mainTab,
+      filter: prev.filter,
+      logFilter: { ...prev.logFilter },
+      selectedId: prev.selectedId,
+      openFiles: [...prev.openFiles],
+      detailFile: prev.detailFile,
+      workFile: prev.workFile,
+      workStaged: prev.workStaged,
+      commitDraft: prev.commitDraft,
+      commitAmend: prev.commitAmend,
+      graphScrollTop: prev.graphScrollTop,
+    };
+  }
+
+  invalidateSessionTokens();
+
+  const restored = opts?.restoreSnapshot ? nextSnapshots[meta.path] : undefined;
+  const existingIdx = prev.openTabs.findIndex((t) => t.path === meta.path);
+  const nextTabs =
+    existingIdx >= 0
+      ? prev.openTabs.map((t, i) =>
+          i === existingIdx ? { path: meta.path, name: meta.name, branch: meta.branch } : t,
+        )
+      : [...prev.openTabs, { path: meta.path, name: meta.name, branch: meta.branch }];
+
+  set({
+    ...emptyRepoSessionState(),
+    meta,
+    openTabs: nextTabs,
+    tabSnapshots: nextSnapshots,
+    ...(restored
+      ? {
+          mainTab: restored.mainTab,
+          filter: restored.filter,
+          logFilter: { ...restored.logFilter },
+          selectedId: restored.selectedId,
+          openFiles: [...restored.openFiles],
+          detailFile: restored.detailFile,
+          workFile: restored.workFile,
+          workStaged: restored.workStaged,
+          commitDraft: restored.commitDraft,
+          commitAmend: restored.commitAmend,
+          graphScrollTop: restored.graphScrollTop,
+        }
+      : {}),
+  });
+
+  await get().refresh();
+  if (restored?.selectedId) {
+    void get().select(restored.selectedId);
+  }
+  set({ config: await ipc.getConfig() });
+}
+
 /** 一轮全量刷新：日志首页 + status / summary / stash / remotes / refs / identity */
 async function doRefreshOnce(
   set: (partial: Partial<RepoState>) => void,
@@ -747,6 +1040,10 @@ async function doRefreshOnce(
         ipc.getUserIdentity().catch(() => null),
         ipc.listWorktrees().catch(() => [] as WorktreeEntry[]),
       ]);
+    const nextBranch = summary?.branch;
+    const prevTabs = get().openTabs;
+    const tabsNeedSync =
+      !!nextBranch && prevTabs.some((t) => t.path === meta.path && t.branch !== nextBranch);
     set({
       // 期间又有更新的日志请求 → 这份日志页作废，但其余数据面照常落地
       ...(page && token === logToken ? logPagePatch(page, get().logFilter, get()) : {}),
@@ -756,6 +1053,13 @@ async function doRefreshOnce(
       remotes,
       refs,
       worktrees,
+      ...(tabsNeedSync
+        ? {
+            openTabs: prevTabs.map((t) =>
+              t.path === meta.path ? { ...t, branch: nextBranch } : t,
+            ),
+          }
+        : {}),
       // 身份临时取不到时保留上一份：别把「只看我的」变成灰的
       identity: identity ?? get().identity,
       loadingMore: false,
@@ -914,7 +1218,7 @@ export const useRepo = create<RepoState>((set, get) => ({
   closeDialog: () => set({ dialog: null }),
 
   checkout: async (branch) => {
-    await guardDirtyTree(get, {
+    await guardDirtyTree(set, get, {
       title: `检出到 ${branch}`,
       message: "工作区有未提交改动。带着改动检出时，若与目标分支冲突，git 会拒绝且现状不变。",
       files: await dirtyFiles(),
@@ -931,18 +1235,16 @@ export const useRepo = create<RepoState>((set, get) => ({
   createBranch: async (name, checkoutAfter, at) => {
     const trimmed = name.trim();
     if (!trimmed) return "分支名不能为空";
-    try {
-      await ipc.createBranch(trimmed, checkoutAfter, at);
-      // 非 runWrite 的写路径同样要打戳：紧接着的 refresh() 是这一轮的收尾
-      markWrite(set);
-      get().pushToast(
-        "ok",
-        checkoutAfter ? `已创建并检出到 ${trimmed}` : `已创建分支 ${trimmed}`,
-      );
-      await get().refresh();
-    } catch (e) {
-      return (await asGitError(e)).message;
-    }
+    const err = await runFormWrite(
+      set,
+      get,
+      checkoutAfter ? `已创建并检出到 ${trimmed}` : `已创建分支 ${trimmed}`,
+      async () => {
+        await ipc.createBranch(trimmed, checkoutAfter, at);
+      },
+      { rawErrorMessage: true },
+    );
+    return err ?? undefined;
   },
 
   createBranchFlow: (from, suggestName) => {
@@ -1069,15 +1371,16 @@ export const useRepo = create<RepoState>((set, get) => ({
           run: async (name) => {
             const newName = name.trim();
             if (!newName || newName === branch) return false;
-            try {
-              await ipc.renameBranch(branch, newName);
-              // 非 runWrite 的写路径同样要打戳（同 createBranch）
-              markWrite(set);
-              get().pushToast("ok", `已重命名分支：${branch} → ${newName}`);
-              await get().refresh();
-            } catch (e) {
-              return (await asGitError(e)).message;
-            }
+            const err = await runFormWrite(
+              set,
+              get,
+              `已重命名分支：${branch} → ${newName}`,
+              async () => {
+                await ipc.renameBranch(branch, newName);
+              },
+              { rawErrorMessage: true },
+            );
+            return err ?? undefined;
           },
         },
       ],
@@ -1100,7 +1403,7 @@ export const useRepo = create<RepoState>((set, get) => ({
     };
     // 硬重置销毁未提交改动：脏树时先过安全拦截（与检出共用模型；主动作危险样式，避免 Enter 误触）
     const confirmHard = async () => {
-      await guardDirtyTree(get, {
+      await guardDirtyTree(set, get, {
         title: "硬重置将丢弃未提交改动",
         message: "硬重置会把工作区与暂存区一起退回目标提交，下列改动将无法找回。",
         files: await dirtyFiles(),
@@ -1126,7 +1429,7 @@ export const useRepo = create<RepoState>((set, get) => ({
   // ── 工单 03：远程分支 ──────────────────────────────────────────────────────
 
   checkoutRemote: async (fullRef, branch) => {
-    await guardDirtyTree(get, {
+    await guardDirtyTree(set, get, {
       title: `检出 ${fullRef}`,
       message: `会在本地创建分支 ${branch} 并跟踪 ${fullRef}。带着改动检出时，若与目标分支冲突，git 会拒绝且现状不变。`,
       files: await dirtyFiles(),
@@ -1247,15 +1550,16 @@ export const useRepo = create<RepoState>((set, get) => ({
           kind: "primary",
           run: async (value) => {
             const upstream = value.trim();
-            try {
-              await ipc.setUpstream(branch, upstream);
-              // 非 runWrite 的写路径同样要打戳
-              markWrite(set);
-              get().pushToast("ok", `已把 ${branch} 的上游设为 ${upstream}`);
-              await get().refresh();
-            } catch (e) {
-              return (await asGitError(e)).message;
-            }
+            const err = await runFormWrite(
+              set,
+              get,
+              `已把 ${branch} 的上游设为 ${upstream}`,
+              async () => {
+                await ipc.setUpstream(branch, upstream);
+              },
+              { rawErrorMessage: true },
+            );
+            return err ?? undefined;
           },
         },
       ],
@@ -1359,7 +1663,7 @@ export const useRepo = create<RepoState>((set, get) => ({
 
   checkoutCommitFlow: async (commitId) => {
     const short = commitId.slice(0, 7);
-    await guardDirtyTree(get, {
+    await guardDirtyTree(set, get, {
       title: `检出 ${short}（分离 HEAD）`,
       message:
         "检出后 HEAD 停在这个提交上、不在任何分支（分离 HEAD）。查看与提交照常；推送等需要分支的操作要先「从此处新建分支」。",
@@ -1408,7 +1712,7 @@ export const useRepo = create<RepoState>((set, get) => ({
           kind: "primary",
           run: () => {
             void (async () => {
-              await guardDirtyTree(get, {
+              await guardDirtyTree(set, get, {
                 title: `变基 ${current} 到 ${ref}`,
                 message: "变基需要干净的工作区，带着改动变基可能半途失败。",
                 files: await dirtyFiles(),
@@ -1417,19 +1721,16 @@ export const useRepo = create<RepoState>((set, get) => ({
                 stashMessage: "变基前自动贮藏",
                 proceed: async () => {
                   const headBefore = get().commits[0]?.id ?? null;
-                  let done = false;
-                  await runWrite(
+                  const done = await runWrite(
                     set,
                     get,
                     `变基 ${current} 到 ${ref}…`,
                     `已把 ${current} 变基到 ${ref}`,
                     async () => {
                       await ipc.rebase(ref);
-                      done = true;
                     },
+                    { refreshOnError: true },
                   );
-                  // runWrite 的失败分支不刷新——先拉状态再按 operation 分类
-                  await get().refresh();
                   const st = get().status;
                   if (st?.operation === "rebase") {
                     get().pushToast(
@@ -1459,10 +1760,16 @@ export const useRepo = create<RepoState>((set, get) => ({
 
   skipOperationFlow: async () => {
     if (get().status?.operation !== "rebase") return;
-    const ok = await runWrite(set, get, "跳过本次提交…", "已跳过本次提交", async () => {
-      await ipc.continueOperation("rebase", "skip");
-    });
-    await get().refresh();
+    const ok = await runWrite(
+      set,
+      get,
+      "跳过本次提交…",
+      "已跳过本次提交",
+      async () => {
+        await ipc.continueOperation("rebase", "skip");
+      },
+      { refreshOnError: true },
+    );
     // 失败时不要把冲突视图关掉：操作还在进行，用户得能接着处理
     if (ok || get().status?.operation !== "rebase")
       set({ conflictView: null, conflictDialogOpen: false, conflictChoices: {} });
@@ -1526,24 +1833,26 @@ export const useRepo = create<RepoState>((set, get) => ({
     if (dirty.length > 0) {
       return `工作区有 ${dirty.length} 个未提交文件，请先提交、丢弃或贮藏后再执行交互式变基`;
     }
-    try {
-      const msg = await ipc.interactiveRebase(onto, items);
-      markWrite(set);
-      set({ interactiveRebaseOnto: null });
-      await get().refresh();
-      const st = get().status;
-      if (st?.operation === "rebase") {
-        get().pushToast(
-          "err",
-          `交互式变基产生冲突：${st.unmerged.length} 个冲突文件，解决后继续或中止。`,
-        );
-      } else {
-        get().pushToast("ok", msg);
-      }
-      return null;
-    } catch (e) {
-      return await errText(e);
-    }
+    return runFormWrite(
+      set,
+      get,
+      "",
+      () => ipc.interactiveRebase(onto, items),
+      {
+        beforeRefresh: () => set({ interactiveRebaseOnto: null }),
+        afterRefresh: () => {
+          const st = get().status;
+          if (st?.operation === "rebase") {
+            get().pushToast(
+              "err",
+              `交互式变基产生冲突：${st.unmerged.length} 个冲突文件，解决后继续或中止。`,
+            );
+            return true;
+          }
+          return false;
+        },
+      },
+    );
   },
 
   openReflog: () => set({ reflogOpen: true }),
@@ -1610,18 +1919,16 @@ export const useRepo = create<RepoState>((set, get) => ({
   openRemoteDialog: () => set({ remoteDialogOpen: true }),
   closeRemoteDialog: () => set({ remoteDialogOpen: false }),
 
-  addRemote: async (name, url) => {
-    try {
-      await ipc.addRemote(name, url);
-      markWrite(set);
-      set({ remoteDialogOpen: false });
-      await get().refresh();
-      get().pushToast("ok", `已添加远程 ${name}`);
-      return null;
-    } catch (e) {
-      return await errText(e);
-    }
-  },
+  addRemote: async (name, url) =>
+    runFormWrite(
+      set,
+      get,
+      `已添加远程 ${name}`,
+      async () => {
+        await ipc.addRemote(name, url);
+      },
+      { beforeRefresh: () => set({ remoteDialogOpen: false }) },
+    ),
 
   editRemoteUrlFlow: async (name) => {
     let initial = "";
@@ -1643,14 +1950,10 @@ export const useRepo = create<RepoState>((set, get) => ({
           label: "保存",
           kind: "primary",
           run: async (val) => {
-            try {
+            const err = await runFormWrite(set, get, `已更新远程 ${name} 的地址`, async () => {
               await ipc.setRemoteUrl(name, val.trim());
-              markWrite(set);
-              await get().refresh();
-              get().pushToast("ok", `已更新远程 ${name} 的地址`);
-            } catch (e) {
-              return await errText(e);
-            }
+            });
+            return err ?? undefined;
           },
         },
       ],
@@ -1677,14 +1980,15 @@ export const useRepo = create<RepoState>((set, get) => ({
           run: async (val) => {
             const next = val.trim();
             if (next === name) return false;
-            try {
-              await ipc.renameRemote(name, next);
-              markWrite(set);
-              await get().refresh();
-              get().pushToast("ok", `已将远程 ${name} 重命名为 ${next}`);
-            } catch (e) {
-              return await errText(e);
-            }
+            const err = await runFormWrite(
+              set,
+              get,
+              `已将远程 ${name} 重命名为 ${next}`,
+              async () => {
+                await ipc.renameRemote(name, next);
+              },
+            );
+            return err ?? undefined;
           },
         },
       ],
@@ -1939,6 +2243,29 @@ export const useRepo = create<RepoState>((set, get) => ({
     });
   },
 
+  addWorktree: async (target, branch, openAfter) => {
+    const err = await runFormWrite(
+      set,
+      get,
+      `已新建工作树 ${target}`,
+      async () => {
+        await ipc.worktreeAdd(target, branch);
+      },
+      {
+        refresh: "none",
+        beforeRefresh: () => set({ worktreeDialog: null }),
+        afterRefresh: async () => {
+          get().pushToast("ok", `已新建工作树 ${target}`);
+          // 新建后先刷新列表，再按需切过去（切换会整轮刷新，顺序反了会白跑一次）
+          await get().refreshWorktrees();
+          if (openAfter) await get().openWorktree(target);
+          return true;
+        },
+      },
+    );
+    return err;
+  },
+
   pruneWorktreesFlow: () => {
     const stale = get().worktrees.filter((w) => w.prunable !== null);
     if (stale.length === 0) {
@@ -2006,87 +2333,8 @@ export const useRepo = create<RepoState>((set, get) => ({
 
   openRepo: async (path) => {
     try {
-      const prev = get();
-      // 切换前先快照当前仓库的 UI 状态（筛选 / 滚动位置 / 提交草稿 / 选中态）
-      const nextSnapshots = { ...prev.tabSnapshots };
-      if (prev.meta && prev.meta.path !== path) {
-        nextSnapshots[prev.meta.path] = {
-          mainTab: prev.mainTab,
-          filter: prev.filter,
-          logFilter: { ...prev.logFilter },
-          selectedId: prev.selectedId,
-          openFiles: [...prev.openFiles],
-          detailFile: prev.detailFile,
-          workFile: prev.workFile,
-          workStaged: prev.workStaged,
-          commitDraft: prev.commitDraft,
-          commitAmend: prev.commitAmend,
-          graphScrollTop: prev.graphScrollTop,
-        };
-      }
-
       const meta = await ipc.openRepo(path);
-      // 生成中的 AI 请求属于上一个仓库：切换时必须失效，否则它的流会写进新仓库的提交框
-      useAi.getState().reset();
-      const restored = nextSnapshots[meta.path];
-      const existingIdx = prev.openTabs.findIndex((t) => t.path === meta.path);
-      const nextTabs =
-        existingIdx >= 0
-          ? prev.openTabs.map((t, i) =>
-              i === existingIdx ? { path: meta.path, name: meta.name, branch: meta.branch } : t,
-            )
-          : [...prev.openTabs, { path: meta.path, name: meta.name, branch: meta.branch }];
-
-      set({
-        meta,
-        openTabs: nextTabs,
-        tabSnapshots: nextSnapshots,
-        commits: [],
-        logDone: false,
-        mainTab: restored?.mainTab ?? "changes",
-        selectedId: restored?.selectedId ?? null,
-        detail: null,
-        openFiles: restored?.openFiles ?? [],
-        detailFile: restored?.detailFile ?? null,
-        workFile: restored?.workFile ?? null,
-        workStaged: restored?.workStaged ?? false,
-        workDiff: null,
-        workDiffLoading: false,
-        commitDraft: restored?.commitDraft ?? "",
-        commitAmend: restored?.commitAmend ?? false,
-        graphScrollTop: restored?.graphScrollTop ?? 0,
-        status: null,
-        summary: null,
-        remotes: [],
-        filter: restored?.filter ?? "",
-        logFilter: restored ? { ...restored.logFilter } : { ...EMPTY_LOG_FILTER },
-        identity: null,
-        authorStats: [],
-        loadingMore: false,
-        dialog: null,
-        stashes: [],
-        worktrees: [],
-        worktreeDialog: null,
-        stashView: null,
-        conflictView: null,
-        conflictChoices: {},
-        conflictSuggestions: {},
-        conflictAi: { path: null, loading: false, batch: null, failures: [] },
-        conflictDialogOpen: false,
-        compare: null,
-        fileHistoryPath: null,
-        interactiveRebaseOnto: null,
-        reflogOpen: false,
-        // 换仓库即清抑制窗口：上一个仓库的写操作绝不能压掉新仓库的第一轮 watcher 刷新
-        lastWriteAt: 0,
-      });
-      await get().refresh();
-      // 若恢复了选中提交，顺带拉取其详情
-      if (restored?.selectedId) {
-        void get().select(restored.selectedId);
-      }
-      // 刷新最近列表
-      set({ config: await ipc.getConfig() });
+      await activateRepoSession(set, get, meta, { restoreSnapshot: true });
       return true;
     } catch (e) {
       get().pushToast("err", await errText(e));
@@ -2106,48 +2354,7 @@ export const useRepo = create<RepoState>((set, get) => ({
   cloneRepo: async (url, dest) => {
     try {
       const meta = await ipc.cloneRepo(url, dest);
-      useAi.getState().reset();
-      const prevTabs = get().openTabs;
-      const nextTabs = prevTabs.some((t) => t.path === meta.path)
-        ? prevTabs
-        : [...prevTabs, { path: meta.path, name: meta.name, branch: meta.branch }];
-      set({
-        meta,
-        openTabs: nextTabs,
-        cloneDialog: false,
-        commits: [],
-        logDone: false,
-        selectedId: null,
-        detail: null,
-        openFiles: [],
-        detailFile: null,
-        workFile: null,
-        workStaged: false,
-        workDiff: null,
-        workDiffLoading: false,
-        status: null,
-        summary: null,
-        remotes: [],
-        filter: "",
-        logFilter: { ...EMPTY_LOG_FILTER },
-        identity: null,
-        authorStats: [],
-        loadingMore: false,
-        dialog: null,
-        stashes: [],
-        worktrees: [],
-        worktreeDialog: null,
-        stashView: null,
-        conflictView: null,
-        conflictChoices: {},
-        conflictSuggestions: {},
-        conflictAi: { path: null, loading: false, batch: null, failures: [] },
-        conflictDialogOpen: false,
-        compare: null,
-        lastWriteAt: 0,
-      });
-      await get().refresh();
-      set({ config: await ipc.getConfig() });
+      await activateRepoSession(set, get, meta);
       get().pushToast("ok", `已克隆并打开 ${meta.name}`);
       return null;
     } catch (e) {
@@ -2160,47 +2367,7 @@ export const useRepo = create<RepoState>((set, get) => ({
     if (!dir) return false;
     try {
       const meta = await ipc.initRepo(dir);
-      useAi.getState().reset();
-      const prevTabs = get().openTabs;
-      const nextTabs = prevTabs.some((t) => t.path === meta.path)
-        ? prevTabs
-        : [...prevTabs, { path: meta.path, name: meta.name, branch: meta.branch }];
-      set({
-        meta,
-        openTabs: nextTabs,
-        commits: [],
-        logDone: false,
-        selectedId: null,
-        detail: null,
-        openFiles: [],
-        detailFile: null,
-        workFile: null,
-        workStaged: false,
-        workDiff: null,
-        workDiffLoading: false,
-        status: null,
-        summary: null,
-        remotes: [],
-        filter: "",
-        logFilter: { ...EMPTY_LOG_FILTER },
-        identity: null,
-        authorStats: [],
-        loadingMore: false,
-        dialog: null,
-        stashes: [],
-        worktrees: [],
-        worktreeDialog: null,
-        stashView: null,
-        conflictView: null,
-        conflictChoices: {},
-        conflictSuggestions: {},
-        conflictAi: { path: null, loading: false, batch: null, failures: [] },
-        conflictDialogOpen: false,
-        compare: null,
-        lastWriteAt: 0,
-      });
-      await get().refresh();
-      set({ config: await ipc.getConfig() });
+      await activateRepoSession(set, get, meta);
       get().pushToast("ok", `已初始化 Git 仓库 ${meta.name}`);
       return true;
     } catch (e) {
@@ -2260,42 +2427,42 @@ export const useRepo = create<RepoState>((set, get) => ({
   },
 
   applyWorktreePatch: async (patch, cached, reverse, toastText) => {
-    try {
-      await ipc.applyPatch(patch, cached, reverse);
-      markWrite(set);
-      const status = await ipc.getStatus();
-      set({ status });
-      const { workFile, workStaged } = get();
-      if (workFile) {
-        const list = workStaged ? status.staged : status.unstaged;
-        if (list.some((f) => f.path === workFile)) {
-          await get().reloadWorkDiff(workFile, workStaged);
-        } else {
-          set({ workFile: null, workDiff: null, workDiffLoading: false });
+    return runWrite(
+      set,
+      get,
+      "",
+      toastText ?? "",
+      async () => {
+        await ipc.applyPatch(patch, cached, reverse);
+        const status = await ipc.getStatus();
+        set({ status });
+        const { workFile, workStaged } = get();
+        if (workFile) {
+          const list = workStaged ? status.staged : status.unstaged;
+          if (list.some((f) => f.path === workFile)) {
+            await get().reloadWorkDiff(workFile, workStaged);
+          } else {
+            set({ workFile: null, workDiff: null, workDiffLoading: false });
+          }
         }
-      }
-      if (toastText) get().pushToast("ok", toastText);
-      return true;
-    } catch (e) {
-      get().pushToast("err", await errText(e));
-      return false;
-    }
+      },
+      { refresh: "none" },
+    );
   },
 
   addToGitignore: async (patterns) => {
-    try {
-      await ipc.addToGitignore(patterns);
-      markWrite(set);
-      await get().refreshLight();
-      get().pushToast(
-        "ok",
-        patterns.length === 1
-          ? `已添加到 .gitignore：${patterns[0]}`
-          : `已添加 ${patterns.length} 条规则到 .gitignore`,
-      );
-    } catch (e) {
-      get().pushToast("err", await errText(e));
-    }
+    await runWrite(
+      set,
+      get,
+      "",
+      patterns.length === 1
+        ? `已添加到 .gitignore：${patterns[0]}`
+        : `已添加 ${patterns.length} 条规则到 .gitignore`,
+      async () => {
+        await ipc.addToGitignore(patterns);
+      },
+      { refresh: "light" },
+    );
   },
 
   openPathWith: async (path, target) => {
@@ -2355,44 +2522,12 @@ export const useRepo = create<RepoState>((set, get) => ({
   },
 
   closeRepo: () => {
-    // 关仓库同样让 AI 请求失效（生成中的流不该在欢迎页后台继续跑）
-    useAi.getState().reset();
+    invalidateSessionTokens();
     set({
+      ...emptyRepoSessionState(),
       meta: null,
       openTabs: [],
       tabSnapshots: {},
-      commitDraft: "",
-      commitAmend: false,
-      graphScrollTop: 0,
-      commits: [],
-      selectedId: null,
-      detail: null,
-      openFiles: [],
-      detailFile: null,
-      workFile: null,
-      workStaged: false,
-      workDiff: null,
-      workDiffLoading: false,
-      status: null,
-      summary: null,
-      remotes: [],
-      refs: [],
-      logFilter: { ...EMPTY_LOG_FILTER },
-      identity: null,
-      authorStats: [],
-      loadingMore: false,
-      dialog: null,
-      stashes: [],
-      worktrees: [],
-      worktreeDialog: null,
-      stashView: null,
-      conflictView: null,
-      conflictChoices: {},
-      conflictSuggestions: {},
-      conflictAi: { path: null, loading: false, batch: null, failures: [] },
-      conflictDialogOpen: false,
-      compare: null,
-      lastWriteAt: 0,
     });
   },
 
@@ -2573,51 +2708,49 @@ export const useRepo = create<RepoState>((set, get) => ({
   },
 
   commit: async (message, amend) => {
-    try {
-      await ipc.commit(message, amend);
-      // 非 runWrite 的写路径同样要打戳：watcher 的 refs 事件延迟到达，别让它再触发第二轮
-      markWrite(set);
-      get().pushToast("ok", amend ? "已修正上一次提交" : "提交完成");
-      // 分离 HEAD：提交不挂在任何分支上，提示把提交挂回分支（工单 06）
-      if (!get().currentBranch()) {
-        get().pushToast("ok", "提交未挂在任何分支上，建议「从此处新建分支」把提交挂回分支");
-      }
-      await get().refresh();
-      return true;
-    } catch (e) {
-      get().pushToast("err", await errText(e));
-      return false;
+    const ok = await runWrite(
+      set,
+      get,
+      "",
+      amend ? "已修正上一次提交" : "提交完成",
+      async () => {
+        await ipc.commit(message, amend);
+      },
+    );
+    // 分离 HEAD：提交不挂在任何分支上，提示把提交挂回分支（工单 06）
+    if (ok && !get().currentBranch()) {
+      get().pushToast("ok", "提交未挂在任何分支上，建议「从此处新建分支」把提交挂回分支");
     }
+    return ok;
   },
 
   remote: async (op) => {
-    const id = get().pushToast(
-      "busy",
-      op === "fetch" ? "抓取中…" : op === "pull" ? "拉取中…" : "推送中…",
+    const busyText = op === "fetch" ? "抓取中…" : op === "pull" ? "拉取中…" : "推送中…";
+    await runWrite(
+      set,
+      get,
+      busyText,
+      "",
+      () => (op === "fetch" ? ipc.fetch() : op === "pull" ? ipc.pull() : ipc.push()),
+      {
+        onError: async (e, id) => {
+          const err = await asGitError(e);
+          // 分叉拉取 → 引导确认合并（票 04）；推送无上游 → 弹框建立关联
+          if (op === "pull" && err.kind === "NonFastForward") {
+            get().dismissToast(id);
+            const upstream = get().summary?.upstream;
+            if (upstream) await get().mergeUpstreamFlow(upstream);
+            else get().pushToast("err", await errText(e));
+            return null;
+          }
+          if (op === "push" && err.kind === "NoUpstream") {
+            get().dismissToast(id);
+            await get().pushUpstreamFlow();
+            return null;
+          }
+        },
+      },
     );
-    try {
-      const msg = await (op === "fetch" ? ipc.fetch() : op === "pull" ? ipc.pull() : ipc.push());
-      // 非 runWrite 的写路径同样要打戳（fetch / pull / push 都可能改 refs）
-      markWrite(set);
-      get().updateToast(id, { kind: "ok", text: msg });
-      await get().refresh();
-    } catch (e) {
-      const err = await asGitError(e);
-      // 分叉拉取 → 引导确认合并（票 04）；推送无上游 → 弹框建立关联
-      if (op === "pull" && err.kind === "NonFastForward") {
-        get().dismissToast(id);
-        const upstream = get().summary?.upstream;
-        if (upstream) await get().mergeUpstreamFlow(upstream);
-        else get().pushToast("err", await errText(e));
-        return;
-      }
-      if (op === "push" && err.kind === "NoUpstream") {
-        get().dismissToast(id);
-        await get().pushUpstreamFlow();
-        return;
-      }
-      get().updateToast(id, { kind: "err", text: await errText(e) });
-    }
   },
 
   /** 当前分支名；分离 HEAD / 空仓库返回 null（无法作为 push 目标） */
@@ -2733,28 +2866,25 @@ export const useRepo = create<RepoState>((set, get) => ({
           label: `合并 ${refName}`,
           kind: "primary",
           run: () => {
-            void (async () => {
-              const id = get().pushToast("busy", `合并 ${refName}…`);
-              try {
+            void runWrite(
+              set,
+              get,
+              `合并 ${refName}…`,
+              "合并完成",
+              async () => {
                 await ipc.mergeRef(refName);
-                markWrite(set); // 非 runWrite 的写路径同样要打戳（合并会改 refs / HEAD / index / 工作区）
-                get().updateToast(id, { kind: "ok", text: "合并完成" });
-                await get().refresh();
-              } catch (e) {
-                markWrite(set); // 失败也可能写了 .git（MERGE_HEAD 等），下面同样会 refresh
-                const err = await asGitError(e);
-                await get().refresh();
-                const st = get().status;
-                if (st?.operation === "merge") {
-                  get().updateToast(id, {
-                    kind: "err",
-                    text: `合并产生冲突：${st.unmerged.length} 个冲突文件。解决后暂存提交，或中止合并。`,
-                  });
-                } else {
-                  get().updateToast(id, { kind: "err", text: err.message });
-                }
-              }
-            })();
+              },
+              {
+                refreshOnError: true,
+                onError: async (e) => {
+                  const st = get().status;
+                  if (st?.operation === "merge") {
+                    return `合并产生冲突：${st.unmerged.length} 个冲突文件。解决后暂存提交，或中止合并。`;
+                  }
+                  return (await asGitError(e)).message;
+                },
+              },
+            );
           },
         },
       ],
@@ -2808,25 +2938,25 @@ export const useRepo = create<RepoState>((set, get) => ({
   },
 
   stashRestore: async (index, pop) => {
-    const id = get().pushToast("busy", pop ? "恢复中（弹出）…" : "恢复中（保留副本）…");
-    try {
-      await ipc.stashApply(index, pop);
-      markWrite(set); // 同上：stash 恢复也会改 refs（stash 引用）
-      get().updateToast(id, { kind: "ok", text: pop ? "已恢复并移除 stash 条目" : "已恢复，stash 条目保留" });
-      await get().refresh();
-    } catch (e) {
-      markWrite(set); // 失败也可能写了 .git（冲突状态），下面同样会 refresh
-      const err = await asGitError(e);
-      await get().refresh();
-      const stillThere = get().stashes.some((s) => s.index === index);
-      get().updateToast(id, {
-        kind: "err",
-        text:
-          err.kind === "CommandFailed" && stillThere && pop
+    await runWrite(
+      set,
+      get,
+      pop ? "恢复中（弹出）…" : "恢复中（保留副本）…",
+      pop ? "已恢复并移除 stash 条目" : "已恢复，stash 条目保留",
+      async () => {
+        await ipc.stashApply(index, pop);
+      },
+      {
+        refreshOnError: true,
+        onError: async (e) => {
+          const err = await asGitError(e);
+          const stillThere = get().stashes.some((s) => s.index === index);
+          return err.kind === "CommandFailed" && stillThere && pop
             ? `恢复产生冲突，stash 条目已保留。${err.message}`
-            : err.message,
-      });
-    }
+            : err.message;
+        },
+      },
+    );
   },
 
   stashDropFlow: (index) => {
@@ -2853,17 +2983,21 @@ export const useRepo = create<RepoState>((set, get) => ({
 
   openConflict: async (path) => {
     // 冲突解决统一用放大弹窗（右栏太窄放不下三栏视图）：点击即打开并加载三方内容
-    set({ conflictView: { path, versions: null, result: null, loading: true }, conflictDialogOpen: true });
+    set({
+      conflictView: { path, versions: null, merged: null, result: null, loading: true },
+      conflictDialogOpen: true,
+    });
     try {
       const [versions, result] = await Promise.all([
         ipc.conflictVersions(path),
         ipc.readWorktreeFile(path),
       ]);
+      const merged = merge3(versions.base, versions.ours, versions.theirs);
       if (get().conflictView?.path === path)
-        set({ conflictView: { path, versions, result, loading: false } });
+        set({ conflictView: { path, versions, merged, result, loading: false } });
     } catch (e) {
       if (get().conflictView?.path === path)
-        set({ conflictView: { path, versions: null, result: null, loading: false } });
+        set({ conflictView: { path, versions: null, merged: null, result: null, loading: false } });
       get().pushToast("err", await errText(e));
     }
   },
@@ -2895,8 +3029,7 @@ export const useRepo = create<RepoState>((set, get) => ({
     } catch {
       // 读不到（如已删除）不阻断标记
     }
-    const parsed = result !== null && result !== undefined ? parseConflictBlocks(result) : null;
-    if (parsed && (parsed.blocks.length > 0 || !parsed.wellFormed)) {
+    if (result !== null && result !== undefined && hasConflictMarkers(result)) {
       get().openDialog({
         title: "文件仍含冲突标记",
         message: `${path} 里还有 <<<<<<< 标记，直接标记已解决会把冲突标记提交进版本库。确定要继续吗？`,
@@ -2926,36 +3059,19 @@ export const useRepo = create<RepoState>((set, get) => ({
     if (ok) set({ conflictView: null, conflictDialogOpen: false, conflictChoices: {} });
   },
 
-  openConflictInEditor: async (path) => {
-    try {
-      await ipc.openInEditor(path);
-    } catch (e) {
-      get().pushToast("err", await errText(e));
-    }
-  },
+  openConflictInEditor: async (path) => get().openInEditor(path),
 
   chooseConflictSide: async (path, regionIndex, choice) => {
-    if (get().writeBusy) {
-      get().pushToast("err", "有操作正在进行中，请稍候");
-      return;
-    }
     const cv = get().conflictView;
     if (!cv || cv.path !== path || !cv.versions) return;
-    // 记录选区 → 按三方合并模型重拼完整结果 → 写回工作区（不 add）
-    const file = merge3(cv.versions.base, cv.versions.ours, cv.versions.theirs);
     const prev = get().conflictChoices[path] ?? {};
     const nextChoices = { ...prev, [regionIndex]: choice };
-    const next = buildMergedContent(file, nextChoices);
-    set({ conflictChoices: { ...get().conflictChoices, [path]: nextChoices } });
-    try {
-      await ipc.writeWorktreeFile(path, next);
-      if (get().conflictView?.path === path)
-        set({ conflictView: { ...get().conflictView!, result: next } });
-    } catch (e) {
-      // 写失败时回滚选区，保持选区与磁盘一致
-      set({ conflictChoices: { ...get().conflictChoices, [path]: prev } });
-      get().pushToast("err", await errText(e));
-    }
+    await writeConflictChoices(set, get, path, nextChoices, {
+      overwriteMessage:
+        `${path} 的内容与打开时不一致（可能你在编辑器里改过）。` +
+        "继续选择会用当前选区重拼并覆盖这些改动。",
+      overwriteLabel: "覆盖并写入",
+    });
   },
 
   closeConflictDialog: () => set({ conflictDialogOpen: false, conflictView: null }),
@@ -2965,7 +3081,7 @@ export const useRepo = create<RepoState>((set, get) => ({
   suggestConflictAi: async (path) => {
     const cv = get().conflictView;
     if (!cv || cv.path !== path || !cv.versions) return;
-    const file = merge3(cv.versions.base, cv.versions.ours, cv.versions.theirs);
+    const file = cv.merged ?? merge3(cv.versions.base, cv.versions.ours, cv.versions.theirs);
     const eligible = aiConflictEligibility(file);
     if (!eligible.ok) {
       get().pushToast("err", eligible.reason);
@@ -3063,66 +3179,30 @@ export const useRepo = create<RepoState>((set, get) => ({
   },
 
   applyConflictSuggestions: async (path) => {
-    if (get().writeBusy) {
-      get().pushToast("err", "有操作正在进行中，请稍候");
-      return;
-    }
     const suggestions = get().conflictSuggestions[path];
     if (!suggestions || suggestions.length === 0) return;
     const cv = get().conflictView;
     if (!cv || cv.path !== path || !cv.versions) return;
 
-    const file = merge3(cv.versions.base, cv.versions.ours, cv.versions.theirs);
+    const file = cv.merged ?? merge3(cv.versions.base, cv.versions.ours, cv.versions.theirs);
     const conflicts = file.regions.filter((r): r is ConflictRegion => r.kind === "conflict");
     const nextChoices = {
       ...(get().conflictChoices[path] ?? {}),
       ...suggestionsToChoices(suggestions, conflicts.map((r) => r.index)),
     };
-    const next = buildMergedContent(file, nextChoices);
-
-    // 应用前重读磁盘：用户在外部编辑器改过就不能用旧快照覆盖
-    let disk: string | null = null;
-    try {
-      disk = await ipc.readWorktreeFile(path);
-    } catch {
-      // 读不到不阻断：至少保证写回的内容是合法冲突态
-    }
-    if (disk !== null && cv.result !== null && disk !== cv.result) {
-      get().openDialog({
-        title: "文件已在外部修改",
-        message:
-          `${path} 的内容与打开时不一致（可能你在编辑器里改过）。` +
-          "继续应用会用 AI 建议覆盖这些改动，冲突标记以外的内容也会被重写。",
-        actions: [
-          {
-            label: "覆盖并应用",
-            kind: "danger",
-            run: () => void doApply(),
-          },
-        ],
-      });
-      return;
-    }
-    await doApply();
-
-    async function doApply() {
-      const prev = get().conflictChoices[path] ?? {};
-      set({ conflictChoices: { ...get().conflictChoices, [path]: nextChoices } });
-      try {
-        await ipc.writeWorktreeFile(path, next);
-        if (get().conflictView?.path === path) {
-          set({ conflictView: { ...get().conflictView!, result: next } });
-        }
+    await writeConflictChoices(set, get, path, nextChoices, {
+      overwriteMessage:
+        `${path} 的内容与打开时不一致（可能你在编辑器里改过）。` +
+        "继续应用会用 AI 建议覆盖这些改动，冲突标记以外的内容也会被重写。",
+      overwriteLabel: "覆盖并应用",
+      afterWrite: () => {
         // 应用后建议即失效：再点一次不该重复写同一份内容
         const rest = { ...get().conflictSuggestions };
         delete rest[path];
         set({ conflictSuggestions: rest });
         get().pushToast("ok", `已应用 AI 建议（未自动标记已解决）`);
-      } catch (e) {
-        set({ conflictChoices: { ...get().conflictChoices, [path]: prev } });
-        get().pushToast("err", await errText(e));
-      }
-    }
+      },
+    });
   },
 
   discardConflictSuggestions: (path) => {
@@ -3165,11 +3245,16 @@ export const useRepo = create<RepoState>((set, get) => ({
           kind: "primary",
           run: () => {
             void (async () => {
-              await runWrite(set, get, "拣选提交…", "已拣选该提交", async () => {
-                await ipc.cherryPick(commitId);
-              });
-              // runWrite 的失败分支不刷新——先拉取最新状态再做语义分类
-              await get().refresh();
+              await runWrite(
+                set,
+                get,
+                "拣选提交…",
+                "已拣选该提交",
+                async () => {
+                  await ipc.cherryPick(commitId);
+                },
+                { refreshOnError: true },
+              );
               // 失败语义按仓库状态分类（不匹配 stderr 文案，locale 无关）：
               // 停在 cherry-pick 且无未合入文件 = 空提交；有未合入文件 = 冲突（横幅已接管）
               const st = get().status;
@@ -3239,18 +3324,24 @@ export const useRepo = create<RepoState>((set, get) => ({
           label: "反转",
           kind: "primary",
           run: () => {
-            void runWrite(set, get, "反转提交…", "已反转该提交", async () => {
-              try {
+            void runWrite(
+              set,
+              get,
+              "反转提交…",
+              "已反转该提交",
+              async () => {
                 await ipc.revertCommit(commitId);
-              } catch (e) {
-                await get().refresh();
-                if (get().status?.operation === "revert") {
-                  get().pushToast("err", `反转提交产生冲突：${get().status?.unmerged.length ?? 0} 个冲突文件，点开冲突文件处理或中止。`);
-                  return;
-                }
-                throw e;
-              }
-            });
+              },
+              {
+                refreshOnError: true,
+                onError: () => {
+                  const st = get().status;
+                  if (st?.operation === "revert") {
+                    return `反转提交产生冲突：${st.unmerged.length} 个冲突文件，点开冲突文件处理或中止。`;
+                  }
+                },
+              },
+            );
           },
         },
       ],
@@ -3272,21 +3363,24 @@ export const useRepo = create<RepoState>((set, get) => ({
           label: `合并 ${branch}`,
           kind: "primary",
           run: () => {
-            void runWrite(set, get, `合并 ${branch}…`, `已合并 ${branch} 到 ${current}`, async () => {
-              try {
+            void runWrite(
+              set,
+              get,
+              `合并 ${branch}…`,
+              `已合并 ${branch} 到 ${current}`,
+              async () => {
                 await ipc.mergeRef(branch);
-              } catch (e) {
-                await get().refresh();
-                if (get().status?.operation === "merge") {
-                  get().pushToast(
-                    "err",
-                    `合并产生冲突：${get().status?.unmerged.length ?? 0} 个冲突文件，点开冲突文件处理或中止。`,
-                  );
-                  return;
-                }
-                throw e;
-              }
-            });
+              },
+              {
+                refreshOnError: true,
+                onError: () => {
+                  const st = get().status;
+                  if (st?.operation === "merge") {
+                    return `合并产生冲突：${st.unmerged.length} 个冲突文件，点开冲突文件处理或中止。`;
+                  }
+                },
+              },
+            );
           },
         },
       ],

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildMergedContent, merge3, regionResultLines } from "./merge3";
+import { buildMergedContent, hasConflictMarkers, merge3, regionResultLines } from "./merge3";
 
 const LF = String.fromCharCode(10);
 const CR = String.fromCharCode(13);
@@ -164,5 +164,14 @@ describe("buildMergedContent / regionResultLines", () => {
     const clean = merge3(j("a"), j("a"), j("a"));
     expect(buildMergedContent(clean, {})).toBe(j("a"));
     expect(buildMergedContent(merge3("", "", ""), {})).toBe("");
+  });
+});
+
+describe("hasConflictMarkers", () => {
+  it("识别完整冲突块、CRLF 行尾与残缺起始标记", () => {
+    expect(hasConflictMarkers("clean\nfile\n")).toBe(false);
+    expect(hasConflictMarkers("a\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> b\nc")).toBe(true);
+    expect(hasConflictMarkers("<<<<<<< HEAD\r\nx\r\n=======\r\ny\r\n>>>>>>> b\r\n")).toBe(true);
+    expect(hasConflictMarkers("<<<<<<< HEAD\nno closing marker")).toBe(true);
   });
 });

@@ -308,3 +308,15 @@ export function buildMergedContent(
   if (out.length === 0) return "";
   return out.join("\n") + (file.trailingNewline ? "\n" : "");
 }
+
+/**
+ * 检测文本是否仍含 Git 冲突标记（完整 `<<<<<<<` / `=======` / `>>>>>>>` 块或不成对的残缺标记）。
+ * 用于「标记已解决」前的残留警示，与三方合并模型共用同一模块。
+ */
+export function hasConflictMarkers(content: string): boolean {
+  const lines = content.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (trimCr(lines[i]).startsWith("<<<<<<<")) return true;
+  }
+  return false;
+}

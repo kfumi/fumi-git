@@ -9,7 +9,8 @@
 //   03 远程分支检出/推送/抓取/删除远程分支 · 04 上游管理与推送抓取 · 05 新建标签
 //   06 检出该修订（分离 HEAD）· 07 变基 · 08 与 HEAD 比较 · 09 修改提交信息
 import type { MenuItem, MenuSeparator } from "../components/ContextMenu";
-import type { OpenTarget } from "./types";
+import type { OpenTarget, WorktreeEntry } from "./types";
+import { OPEN_TARGET_OPTIONS } from "./openTargets";
 import { splitRemoteRef } from "./refs";
 
 /** 组件把 store 动作铺成这个包；指向具体对象的动作由调用方补上参数 */
@@ -412,14 +413,6 @@ export type WorktreeMenuActions = {
   copy: (text: string, label: string) => void;
 };
 
-const WORKTREE_OPEN_TARGETS: ReadonlyArray<{ target: OpenTarget; label: string }> = [
-  { target: "vscode", label: "VS Code" },
-  { target: "cursor", label: "Cursor" },
-  { target: "file_explorer", label: "File Explorer" },
-  { target: "terminal", label: "Terminal" },
-  { target: "git_bash", label: "Git Bash" },
-];
-
 /**
  * 工作树右键菜单（2026-11-26）：打开 → 用外部程序打开 → 复制路径 → ── → 锁定 / 解锁 → ── → 移除。
  * 失效条目只剩「清理失效条目…」——目录都不在了，检出与锁定没有意义。
@@ -439,9 +432,9 @@ export function worktreeMenu(t: WorktreeTarget, a: WorktreeMenuActions): MenuIte
   if (a.openWorktreeWith) {
     open.push({
       label: "用外部程序打开",
-      submenu: WORKTREE_OPEN_TARGETS.map((item) => ({
+      submenu: OPEN_TARGET_OPTIONS.map((item) => ({
         label: item.label,
-        onSelect: () => a.openWorktreeWith!(t.path, item.target),
+        onSelect: () => a.openWorktreeWith!(t.path, item.value),
       })),
     });
   }
@@ -740,4 +733,180 @@ export function remoteGroupMenu(remote: string, a: RemoteGroupMenuActions): Menu
       { label: "删除远程…", danger: true, onSelect: () => a.remove(remote) },
     ],
   ]);
+}
+
+/** 工作区 / 提交详情 / 比较面板共用的文件外部打开、定位与历史菜单动作 */
+export interface FileExternalMenuActions {
+  reveal: (path: string) => void;
+  openWith: (path: string, target: "vscode" | "cursor") => void;
+  openDefault: (path: string) => void;
+  fileHistory?: (path: string) => void;
+  copy: (text: string, label: string) => void;
+}
+
+/** 文件外部打开、定位、历史与复制路径菜单（StagePanel / ComparePanel 共用单点定义） */
+export function fileExternalMenu(
+  path: string,
+  canOpen: boolean,
+  a: FileExternalMenuActions,
+): MenuItem[] {
+  const items: MenuItem[] = [
+    {
+      label: "在资源管理器中定位",
+      disabled: !canOpen,
+      onSelect: () => a.reveal(path),
+    },
+    {
+      label: "用外部编辑器打开",
+      disabled: !canOpen,
+      submenu: [
+        { label: "VS Code", onSelect: () => a.openWith(path, "vscode") },
+        { label: "Cursor", onSelect: () => a.openWith(path, "cursor") },
+        { label: "系统默认程序", onSelect: () => a.openDefault(path) },
+      ],
+    },
+  ];
+  if (a.fileHistory) {
+    items.push({
+      label: "查看此文件历史",
+      onSelect: () => a.fileHistory!(path),
+    });
+  }
+  items.push({
+    label: "复制文件路径",
+    onSelect: () => a.copy(path, "文件路径"),
+  });
+  return items;
+}
+
+/**
+ * 菜单动作绑定所需的最小 store 接口：
+ * 由 `bindRepoMenuActions(useRepo.getState)` 一次接线，Toolbar / Sidebar / GraphList /
+ * StagePanel / ComparePanel 共用，消除 120+ 重复 selector 与漏接动作漂移。
+ */
+export interface RepoMenuStore {
+  selectedId: string | null;
+  worktrees: WorktreeEntry[];
+  checkout: (branch: string) => unknown;
+  mergeBranchFlow: (ref: string) => unknown;
+  createBranchFlow: (from?: { ref: string; label: string }, suggestName?: string) => void;
+  copyText: (text: string, label: string) => unknown;
+  select: (commitId: string) => unknown;
+  copyCommitMessage: (commitId: string) => unknown;
+  cherryPickFlow: (commitId: string) => unknown;
+  revertFlow: (commitId: string) => unknown;
+  resetBranchTo: (commitId: string) => void;
+  renameBranchFlow: (branch: string) => void;
+  deleteBranchFlow: (branch: string) => unknown;
+  rebaseOntoFlow: (ref: string) => unknown;
+  setUpstreamFlow: (branch: string) => void;
+  unsetUpstream: (branch: string) => unknown;
+  pushBranchFlow: (branch: string) => unknown;
+  fetchForBranch: (branch: string) => unknown;
+  createWorktreeFlow: (prefillBranch?: string) => void;
+  checkoutRemote: (fullRef: string, branch: string) => unknown;
+  pushToRemote: (remote: string, branch: string) => unknown;
+  fetchRemoteFlow: (remote?: string) => unknown;
+  deleteRemoteBranchFlow: (remote: string, branch: string) => unknown;
+  createTagFlow: (commitId: string) => void;
+  checkoutCommitFlow: (commitId: string) => unknown;
+  compareWithHead: (commitId: string) => unknown;
+  compareCommits: (base: string, head: string) => unknown;
+  openInteractiveRebase: (onto: string) => void;
+  amendMessageFlow: (commitId: string) => void;
+  undoCommitFlow: (commitId: string) => void;
+  openWorktree: (path: string) => unknown;
+  openPathWith: (path: string, target: OpenTarget) => unknown;
+  lockWorktreeFlow: (entry: WorktreeEntry) => void;
+  unlockWorktree: (entry: WorktreeEntry) => unknown;
+  removeWorktreeFlow: (entry: WorktreeEntry) => unknown;
+  pruneWorktreesFlow: () => void;
+  revealFile: (path: string) => unknown;
+  openWorktreeFileWith: (path: string, target: OpenTarget) => unknown;
+  openInEditor: (path: string) => unknown;
+  openFileHistory: (path: string) => void;
+}
+
+export function bindRepoMenuActions(getState: () => RepoMenuStore): {
+  branch: BranchMenuActions;
+  remote: RemoteMenuActions;
+  commit: CommitMenuActions;
+  worktree: WorktreeMenuActions;
+  file: FileExternalMenuActions;
+} {
+  const branch: BranchMenuActions = {
+    checkout: (b) => void getState().checkout(b),
+    mergeBranch: (ref) => void getState().mergeBranchFlow(ref),
+    createBranchFrom: (ref, label) => getState().createBranchFlow({ ref, label }),
+    copy: (text, label) => void getState().copyText(text, label),
+    renameBranch: (b) => getState().renameBranchFlow(b),
+    deleteBranch: (b) => void getState().deleteBranchFlow(b),
+    rebaseOnto: (ref) => void getState().rebaseOntoFlow(ref),
+    setUpstream: (b) => getState().setUpstreamFlow(b),
+    unsetUpstream: (b) => void getState().unsetUpstream(b),
+    pushBranch: (b) => void getState().pushBranchFlow(b),
+    fetchForBranch: (b) => void getState().fetchForBranch(b),
+    worktreeFrom: (b) => getState().createWorktreeFlow(b),
+  };
+
+  const remote: RemoteMenuActions = {
+    checkout: branch.checkout,
+    mergeBranch: branch.mergeBranch,
+    createBranchFrom: branch.createBranchFrom,
+    copy: branch.copy,
+    rebaseOnto: branch.rebaseOnto,
+    checkoutRemote: (full, b) => void getState().checkoutRemote(full, b),
+    pushToRemote: (r, b) => void getState().pushToRemote(r, b),
+    fetch: (r) => void getState().fetchRemoteFlow(r),
+    deleteRemoteBranch: (r, b) => void getState().deleteRemoteBranchFlow(r, b),
+  };
+
+  const commit: CommitMenuActions = {
+    ...branch,
+    ...remote,
+    showDetail: (id) => void getState().select(id),
+    copyCommitMessage: (id) => void getState().copyCommitMessage(id),
+    cherryPick: (id) => void getState().cherryPickFlow(id),
+    revert: (id) => void getState().revertFlow(id),
+    resetTo: (id) => getState().resetBranchTo(id),
+    createTag: (id) => getState().createTagFlow(id),
+    checkoutCommit: (id) => void getState().checkoutCommitFlow(id),
+    compareWithHead: (id) => void getState().compareWithHead(id),
+    compareWithSelected: (id) => {
+      const sel = getState().selectedId;
+      if (sel && sel !== id) void getState().compareCommits(id, sel);
+    },
+    interactiveRebase: (id) => getState().openInteractiveRebase(id),
+    amendMessage: (id) => getState().amendMessageFlow(id),
+    undoCommit: (id) => getState().undoCommitFlow(id),
+  };
+
+  const worktree: WorktreeMenuActions = {
+    openWorktree: (p) => void getState().openWorktree(p),
+    openWorktreeWith: (p, target) => void getState().openPathWith(p, target),
+    lockWorktree: (p) => {
+      const entry = getState().worktrees.find((w) => w.path === p);
+      if (entry) getState().lockWorktreeFlow(entry);
+    },
+    unlockWorktree: (p) => {
+      const entry = getState().worktrees.find((w) => w.path === p);
+      if (entry) void getState().unlockWorktree(entry);
+    },
+    removeWorktree: (p) => {
+      const entry = getState().worktrees.find((w) => w.path === p);
+      if (entry) void getState().removeWorktreeFlow(entry);
+    },
+    pruneWorktrees: () => getState().pruneWorktreesFlow(),
+    copy: branch.copy,
+  };
+
+  const file: FileExternalMenuActions = {
+    reveal: (p) => void getState().revealFile(p),
+    openWith: (p, target) => void getState().openWorktreeFileWith(p, target),
+    openDefault: (p) => void getState().openInEditor(p),
+    fileHistory: (p) => getState().openFileHistory(p),
+    copy: branch.copy,
+  };
+
+  return { branch, remote, commit, worktree, file };
 }

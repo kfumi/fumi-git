@@ -71,6 +71,45 @@ impl Default for AppConfig {
     }
 }
 
+impl AppConfig {
+    /// 校验并更新主题模式（dark | light | system）。
+    pub fn set_theme(&mut self, mode: &str) -> Result<(), String> {
+        if !matches!(mode, "dark" | "light" | "system") {
+            return Err(format!("非法主题：{mode}"));
+        }
+        self.theme = mode.to_string();
+        Ok(())
+    }
+
+    /// 校验并更新外观设置（字体/字号/缩放）；空白字体键归一为 None。
+    pub fn set_appearance(
+        &mut self,
+        ui_font: Option<String>,
+        mono_font: Option<String>,
+        font_scale: f32,
+        zoom: f32,
+    ) -> Result<(), String> {
+        if !(0.8..=1.4).contains(&font_scale) {
+            return Err(format!("字号比例越界：{font_scale}"));
+        }
+        if !(0.5..=2.0).contains(&zoom) {
+            return Err(format!("缩放比例越界：{zoom}"));
+        }
+        self.ui_font = ui_font.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        self.mono_font = mono_font.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        self.font_scale = font_scale;
+        self.zoom = zoom;
+        Ok(())
+    }
+
+    /// 校验并更新默认外部打开目标。
+    pub fn set_default_open_target(&mut self, target: &str) -> Result<(), String> {
+        let parsed = crate::open_target::OpenTarget::parse(target).map_err(|e| e.to_string())?;
+        self.default_open_target = parsed.as_str().to_string();
+        Ok(())
+    }
+}
+
 pub fn load(path: &Path) -> AppConfig {
     std::fs::read(path)
         .ok()
@@ -218,5 +257,23 @@ mod tests {
         save(&p, &cfg);
         let loaded = load(&p);
         assert_eq!(loaded.default_open_target, "vscode");
+    }
+
+    #[test]
+    fn config_validation_rejects_invalid_and_normalizes_fonts() {
+        let mut cfg = AppConfig::default();
+        assert!(cfg.set_theme("dark").is_ok());
+        assert_eq!(cfg.theme, "dark");
+        assert!(cfg.set_theme("sepia").is_err());
+
+        assert!(cfg.set_appearance(Some("  yahei ".into()), Some("   ".into()), 1.1, 1.25).is_ok());
+        assert_eq!(cfg.ui_font.as_deref(), Some("yahei"));
+        assert_eq!(cfg.mono_font, None);
+        assert!(cfg.set_appearance(None, None, 0.5, 1.0).is_err());
+        assert!(cfg.set_appearance(None, None, 1.0, 3.0).is_err());
+
+        assert!(cfg.set_default_open_target("cursor").is_ok());
+        assert_eq!(cfg.default_open_target, "cursor");
+        assert!(cfg.set_default_open_target("notepad").is_err());
     }
 }
