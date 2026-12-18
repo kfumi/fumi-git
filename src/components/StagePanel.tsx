@@ -1,14 +1,26 @@
 // 右上：提交详情（元信息 + 文件列表，点击文件 → 右下 diff tab）
 // 中栏「改动」tab：工作区（暂存/提交）
 import { useEffect, useState } from "react";
-import { Check, ChevronDown, ChevronRight, CircleCheck, GitCommitHorizontal, LoaderCircle, Sparkles, Square } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  CircleCheck,
+  GitCommitHorizontal,
+  LoaderCircle,
+  ShieldAlert,
+  ShieldCheck,
+  ShieldX,
+  Sparkles,
+  Square,
+} from "lucide-react";
 import { useRepo, OPERATION_LABEL } from "../stores/repo";
 import { aiErrorText, aiReady, useAi } from "../stores/ai";
 import { useAppearance } from "../appearance";
 import { ipc } from "../lib/ipc";
 import { absTime, avatarColor } from "../lib/format";
 import { bindRepoMenuActions, fileExternalMenu } from "../lib/menus";
-import type { FileEntry, FileStat } from "../lib/types";
+import type { CommitSignature, FileEntry, FileStat } from "../lib/types";
 import { RefChips } from "./RefChips";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 
@@ -120,6 +132,7 @@ export function CommitDetailPanel() {
           <RefChips refs={meta.refs} />
         </div>
       )}
+      {detail.signature && <SignatureBadge sig={detail.signature} />}
       {meta.parents.length > 1 && (
         <p className="tnum mb-3 font-mono text-[0.65625rem] text-faint">
           父提交：{meta.parents.map((p) => p.slice(0, 7)).join("、")}
@@ -217,14 +230,18 @@ export function ChangesPanel() {
   const discardStagedFlow = useRepo((s) => s.discardStagedFlow);
   const discardAllFlow = useRepo((s) => s.discardAllFlow);
   const addToGitignore = useRepo((s) => s.addToGitignore);
+  const stashFlow = useRepo((s) => s.stashFlow);
   const openConflict = useRepo((s) => s.openConflict);
+  const resolveTakeFlow = useRepo((s) => s.resolveTakeFlow);
   const markResolvedFlow = useRepo((s) => s.markResolvedFlow);
   const conflictPath = useRepo((s) => s.conflictView?.path ?? null);
+  const [conflictMenu, setConflictMenu] = useState<{ x: number; y: number; path: string } | null>(null);
   // 提交草稿与 amend 存在 repo store 中：多仓库标签页切换时各自保留草稿
   const message = useRepo((s) => s.commitDraft);
   const setMessage = useRepo((s) => s.setCommitDraft);
   const amend = useRepo((s) => s.commitAmend);
   const setAmend = useRepo((s) => s.setCommitAmend);
+  const [noVerify, setNoVerify] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   // AI 生成：流式状态在 ai store，草稿快照留在组件里（它只对本次生成有意义）
   const aiConfig = useAi((s) => s.config);
@@ -336,6 +353,14 @@ export function ChangesPanel() {
           },
         });
         items.push({
+          label: `贮藏所选（${n}）…`,
+          hint: "stash",
+          onSelect: () => {
+            stashFlow(files.map((f) => f.path));
+            setSelected(null);
+          },
+        });
+        items.push({
           label: `丢弃所选（${n}）…`,
           danger: true,
           onSelect: () => {
@@ -348,6 +373,14 @@ export function ChangesPanel() {
           label: `暂存所选（${n}）`,
           onSelect: () => {
             void stage(files.map((f) => f.path));
+            setSelected(null);
+          },
+        });
+        items.push({
+          label: `贮藏所选（${n}）…`,
+          hint: "stash",
+          onSelect: () => {
+            stashFlow(files.map((f) => f.path));
             setSelected(null);
           },
         });
@@ -383,6 +416,8 @@ export function ChangesPanel() {
       return [
         ...external,
         { kind: "separator" },
+        { label: "贮藏此文件…", hint: "stash", onSelect: () => stashFlow([file.path]) },
+        { kind: "separator" },
         file.status === "A"
           ? { label: "丢弃新增文件…", danger: true, onSelect: () => discardStagedFlow([file]) }
           : {
@@ -413,6 +448,7 @@ export function ChangesPanel() {
       return [
         ...external,
         { kind: "separator" },
+        { label: "贮藏此文件…", hint: "stash -u", onSelect: () => stashFlow([file.path]) },
         { label: "添加到 .gitignore", submenu: ignoreItems },
         { kind: "separator" },
         { label: "删除文件…", danger: true, onSelect: () => discardWorktreeFlow([file]) },
@@ -421,6 +457,8 @@ export function ChangesPanel() {
 
     return [
       ...external,
+      { kind: "separator" },
+      { label: "贮藏此文件…", hint: "stash", onSelect: () => stashFlow([file.path]) },
       { kind: "separator" },
       { label: "丢弃改动…", danger: true, onSelect: () => discardWorktreeFlow([file]) },
     ];
@@ -485,11 +523,12 @@ export function ChangesPanel() {
 
   const doCommit = async () => {
     setSubmitting(true);
-    const ok = await commit(message, amend);
+    const ok = await commit(message, amend, noVerify);
     setSubmitting(false);
     if (ok) {
       setMessage("");
       setAmend(false);
+      setNoVerify(false);
       setDraftBeforeAi(null);
     }
   };
@@ -579,6 +618,10 @@ export function ChangesPanel() {
                   onSelect={() => void openConflict(f.path)}
                   actionLabel="标记已解决"
                   onAction={() => void markResolvedFlow(f.path)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setConflictMenu({ x: e.clientX, y: e.clientY, path: f.path });
+                  }}
                 />
               ))}
             </>
@@ -663,6 +706,36 @@ export function ChangesPanel() {
           onClose={() => setRowMenu(null)}
         />
       )}
+      {conflictMenu && (
+        <ContextMenu
+          x={conflictMenu.x}
+          y={conflictMenu.y}
+          items={[
+            { label: "打开三方冲突解决视图", onSelect: () => void openConflict(conflictMenu.path) },
+            { kind: "separator" },
+            {
+              label: "整文件采用我方（Ours）",
+              onSelect: () => void resolveTakeFlow(conflictMenu.path, true),
+            },
+            {
+              label: "整文件采用对方（Theirs）",
+              onSelect: () => void resolveTakeFlow(conflictMenu.path, false),
+            },
+            {
+              label: "标记为已解决",
+              hint: "git add",
+              onSelect: () => void markResolvedFlow(conflictMenu.path),
+            },
+            { kind: "separator" },
+            ...fileExternalMenu(
+              conflictMenu.path,
+              true,
+              bindRepoMenuActions(useRepo.getState).file,
+            ),
+          ]}
+          onClose={() => setConflictMenu(null)}
+        />
+      )}
       <div className="shrink-0 border-t border-brd-soft bg-panel px-3 pb-3 pt-2.5">
         {/* 提交卡片：极简聚焦输入框 */}
         <div className="overflow-hidden rounded-xl border border-brd bg-bg/70 transition-all focus-within:border-accent/60 focus-within:bg-bg focus-within:shadow-[0_0_0_3px_var(--accent-soft)]">
@@ -740,7 +813,7 @@ export function ChangesPanel() {
             }
           />
         </div>
-        <div className="mt-2 flex items-center gap-2">
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
           <label
             className={
               "flex cursor-pointer items-center gap-1.5 text-[0.625rem] transition-colors " +
@@ -754,6 +827,21 @@ export function ChangesPanel() {
               className="accent-accent"
             />
             修正上一次提交
+          </label>
+          <label
+            title="跳过 pre-commit 与 commit-msg 钩子校验（git commit --no-verify）"
+            className={
+              "flex cursor-pointer items-center gap-1.5 text-[0.625rem] transition-colors " +
+              (noVerify ? "text-warn" : "text-faint hover:text-dim")
+            }
+          >
+            <input
+              type="checkbox"
+              checked={noVerify}
+              onChange={(e) => setNoVerify(e.target.checked)}
+              className="accent-accent"
+            />
+            跳过校验（--no-verify）
           </label>
           {amend && (
             <span className="truncate text-[0.59375rem] text-faint">已推送的提交修正后需强推</span>
@@ -978,6 +1066,50 @@ function GroupLabel({
         </button>
       )}
       <span className="flex-1" aria-hidden />
+    </div>
+  );
+}
+
+const SIG_META: Record<
+  string,
+  { label: string; tone: "ok" | "warn" | "bad" }
+> = {
+  G: { label: "已验证签名", tone: "ok" },
+  U: { label: "签名有效（未验证信任）", tone: "warn" },
+  X: { label: "签名已过期", tone: "warn" },
+  Y: { label: "签名密钥已过期", tone: "warn" },
+  E: { label: "无法验证签名（缺少公钥）", tone: "warn" },
+  B: { label: "签名无效", tone: "bad" },
+  R: { label: "签名密钥已吊销", tone: "bad" },
+};
+
+function SignatureBadge({ sig }: { sig: CommitSignature }) {
+  const info = SIG_META[sig.status] ?? { label: `签名状态 ${sig.status}`, tone: "warn" as const };
+  const toneClass =
+    info.tone === "ok"
+      ? "border-ok/25 bg-ok-soft text-ok"
+      : info.tone === "bad"
+        ? "border-bad/25 bg-bad-soft text-bad"
+        : "border-warn/25 bg-warn-soft text-warn";
+  const Icon = info.tone === "ok" ? ShieldCheck : info.tone === "bad" ? ShieldX : ShieldAlert;
+  const tipParts = [info.label];
+  if (sig.signer) tipParts.push(`签名者：${sig.signer}`);
+  if (sig.key) tipParts.push(`密钥：${sig.key}`);
+  return (
+    <div
+      title={tipParts.join("\n")}
+      className={`mb-3 inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-[0.65625rem] ${toneClass}`}
+    >
+      <Icon size={12} className="shrink-0" aria-hidden />
+      <span className="shrink-0 font-medium">{info.label}</span>
+      {sig.signer && (
+        <span className="truncate font-mono text-[0.625rem] opacity-80">{sig.signer}</span>
+      )}
+      {sig.key && (
+        <span className="tnum shrink-0 font-mono text-[0.59375rem] opacity-70">
+          {sig.key.slice(-8)}
+        </span>
+      )}
     </div>
   );
 }

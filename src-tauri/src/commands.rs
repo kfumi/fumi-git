@@ -333,9 +333,14 @@ pub async fn commit_staged(
     state: State<'_, AppState>,
     message: String,
     amend: Option<bool>,
+    no_verify: Option<bool>,
 ) -> Result<String, GitError> {
     let amend = amend.unwrap_or(false);
-    offload_write(state, move |repo| git::commit(repo, &message, amend)).await
+    let no_verify = no_verify.unwrap_or(false);
+    offload_write(state, move |repo| {
+        git::commit_opts(repo, &message, amend, no_verify)
+    })
+    .await
 }
 
 /// HEAD 的完整提交信息（%B 原文）；「修正上一次提交」勾选时预填
@@ -353,13 +358,21 @@ pub async fn fetch_remote(
 }
 
 #[tauri::command]
-pub async fn pull_remote(state: State<'_, AppState>) -> Result<String, GitError> {
-    offload_write(state, git::pull).await
+pub async fn pull_remote(
+    state: State<'_, AppState>,
+    rebase: Option<bool>,
+) -> Result<String, GitError> {
+    let rebase = rebase.unwrap_or(false);
+    offload_write(state, move |repo| git::pull_opts(repo, rebase)).await
 }
 
 #[tauri::command]
-pub async fn push_remote(state: State<'_, AppState>) -> Result<String, GitError> {
-    offload_write(state, git::push).await
+pub async fn push_remote(
+    state: State<'_, AppState>,
+    force_with_lease: Option<bool>,
+) -> Result<String, GitError> {
+    let force_with_lease = force_with_lease.unwrap_or(false);
+    offload_write(state, move |repo| git::push_opts(repo, force_with_lease)).await
 }
 
 #[tauri::command]
@@ -376,8 +389,13 @@ pub async fn push_to(
     state: State<'_, AppState>,
     remote: String,
     branch: String,
+    force_with_lease: Option<bool>,
 ) -> Result<String, GitError> {
-    offload_write(state, move |repo| git::push_to(repo, &remote, &branch)).await
+    let force_with_lease = force_with_lease.unwrap_or(false);
+    offload_write(state, move |repo| {
+        git::push_to_opts(repo, &remote, &branch, force_with_lease)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -409,8 +427,20 @@ pub async fn list_refs(state: State<'_, AppState>) -> Result<Vec<git::RefEntry>,
 pub async fn merge_upstream(
     state: State<'_, AppState>,
     ref_name: String,
+    mode: Option<String>,
 ) -> Result<String, GitError> {
-    offload_write(state, move |repo| git::merge_ref(repo, &ref_name)).await
+    let merge_mode = match mode.as_deref() {
+        None | Some("default") => git::MergeMode::Default,
+        Some("no-ff") => git::MergeMode::NoFf,
+        Some("squash") => git::MergeMode::Squash,
+        Some(other) => {
+            return Err(GitError::CommandFailed(format!("非法合并模式：{other}")));
+        }
+    };
+    offload_write(state, move |repo| {
+        git::merge_ref_opts(repo, &ref_name, merge_mode)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -559,8 +589,15 @@ pub async fn switch_branch(state: State<'_, AppState>, name: String) -> Result<(
 pub async fn stash_push(
     state: State<'_, AppState>,
     message: Option<String>,
+    include_untracked: Option<bool>,
+    paths: Option<Vec<String>>,
 ) -> Result<(), GitError> {
-    offload_write(state, move |repo| git::stash_push(repo, message.as_deref())).await
+    let include_untracked = include_untracked.unwrap_or(true);
+    let paths = paths.unwrap_or_default();
+    offload_write(state, move |repo| {
+        git::stash_push_opts(repo, message.as_deref(), include_untracked, &paths)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1182,6 +1219,41 @@ pub async fn suggest_conflict_resolutions(
     let cancel = _guard.flag();
     let raw = ai::complete(&cfg, &key, &prompt, Some(cancel)).await?;
     ai::parse_conflict_suggestions(&raw, &valid).map_err(AiError::Api)
+}
+
+#[tauri::command]
+pub fn get_command_logs() -> Vec<git::GitCommandLogEntry> {
+    git::list_command_logs()
+}
+
+#[tauri::command]
+pub fn clear_command_logs() {
+    git::clear_command_logs();
+}
+
+#[tauri::command]
+pub async fn get_worktree_binary_diff(
+    state: State<'_, AppState>,
+    staged: bool,
+    path: String,
+) -> Result<git::BinaryDiffInfo, GitError> {
+    offload(state, move |repo| {
+        git::get_worktree_binary_diff(repo, staged, &path)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_commit_binary_diff(
+    state: State<'_, AppState>,
+    hash: String,
+    path: String,
+    old_path: Option<String>,
+) -> Result<git::BinaryDiffInfo, GitError> {
+    offload(state, move |repo| {
+        git::get_commit_binary_diff(repo, &hash, &path, old_path.as_deref())
+    })
+    .await
 }
 
 #[cfg(test)]

@@ -5,8 +5,9 @@
 import { useEffect, useState } from "react";
 import { X, FileDiff } from "lucide-react";
 import { Panel, PanelGroup } from "react-resizable-panels";
-import { listenRepoChanged } from "./lib/ipc";
+import { listenGitCommandLog, listenRepoChanged } from "./lib/ipc";
 import { useRepo } from "./stores/repo";
+import { useCommandLog } from "./stores/commandLog";
 import { useTheme } from "./theme";
 import { useAppearance, ZOOM } from "./appearance";
 import { useAi } from "./stores/ai";
@@ -17,6 +18,7 @@ import { MainArea } from "./components/MainArea";
 import { CommitDetailPanel } from "./components/StagePanel";
 import { FileDiffTabs, StashDiffView, WorkDiffView } from "./components/FileDiffTabs";
 import { ComparePanel } from "./components/ComparePanel";
+import { CommandLogDrawer } from "./components/CommandLogDrawer";
 import { HDivider, SidebarHandle, VDivider } from "./components/ResizeHandle";
 import { Welcome } from "./components/Welcome";
 import { ToastHost } from "./components/ToastHost";
@@ -67,11 +69,14 @@ export default function App() {
         useAppearance.getState().hydrate(cfg);
       }
     });
-    // AI 配置独立于仓库：与仓库 hydrate 并行，失败不阻塞主流程
+    // AI 配置与命令日志独立于仓库：并行初始化，失败不阻塞主流程
     void useAi.getState().hydrate();
+    void useCommandLog.getState().hydrate();
     const un = listenRepoChanged((change) => void useRepo.getState().applyRepoChange(change));
+    const unLog = listenGitCommandLog((entry) => useCommandLog.getState().append(entry));
     return () => {
       void un.then((f) => f());
+      void unLog.then((f) => f());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -83,6 +88,11 @@ export default function App() {
       if (e.key.toLowerCase() === "k") {
         e.preventDefault();
         useRepo.getState().toggleCommandPalette();
+        return;
+      }
+      if (e.key === "`") {
+        e.preventDefault();
+        useCommandLog.getState().toggle();
         return;
       }
       const zoom = useAppearance.getState();
@@ -99,6 +109,22 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
+  // 全局屏蔽 WebView 原生右键菜单（返回/刷新/另存为/打印/检查对桌面客户端无意义）：
+  // 冒泡阶段监听，组件自己的 onContextMenu 照常生效；
+  // 仅放行输入框/文本框（保留复制/粘贴/全选）以及阅读区内已选中的文本（保留右键复制）。
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => {
+      if (e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("input, textarea, [contenteditable='true']")) return;
+      const sel = window.getSelection()?.toString().trim();
+      if (sel && target?.closest(".select-text")) return;
+      e.preventDefault();
+    };
+    window.addEventListener("contextmenu", onContextMenu);
+    return () => window.removeEventListener("contextmenu", onContextMenu);
   }, []);
 
   if (!meta)
@@ -143,6 +169,7 @@ export default function App() {
           </PanelGroup>
         </div>
       </div>
+      <CommandLogDrawer />
       <ToastHost />
       <DialogHost />
       <SettingsDialog />

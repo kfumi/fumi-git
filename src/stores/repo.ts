@@ -354,8 +354,9 @@ interface RepoState {
   stage: (paths: string[]) => Promise<void>;
   unstage: (paths: string[]) => Promise<void>;
   /** amend=true 时修正上一次提交（--amend，允许零暂存的纯信息修正） */
-  commit: (message: string, amend?: boolean) => Promise<boolean>;
-  remote: (op: "fetch" | "pull" | "push") => Promise<void>;
+  commit: (message: string, amend?: boolean, noVerify?: boolean) => Promise<boolean>;
+  remote: (op: "fetch" | "pull" | "pull-rebase" | "push") => Promise<void>;
+  forcePushFlow: (remote?: string) => void;
   setFilter: (f: string) => void;
   /** 改一项图谱筛选（分支 / 提交者 / 日期）并重取第一页日志 */
   setLogFilter: (patch: Partial<LogFilter>) => Promise<void>;
@@ -402,7 +403,7 @@ interface RepoState {
   /** 中止进行中的合并，恢复到合并前状态 */
   abortOperation: () => Promise<void>;
   /** stash 入口：对话框附可选描述，贮藏全部改动（含未跟踪） */
-  stashFlow: () => void;
+  stashFlow: (paths?: string[]) => void;
   /** 选中/收起 stash 条目，右栏查看其只读 diff */
   selectStash: (index: number) => Promise<void>;
   /** 恢复 stash：pop=true 成功后移除条目（冲突时 git 自动保留），pop=false 保留副本 */
@@ -2707,14 +2708,14 @@ export const useRepo = create<RepoState>((set, get) => ({
     }
   },
 
-  commit: async (message, amend) => {
+  commit: async (message, amend, noVerify) => {
     const ok = await runWrite(
       set,
       get,
       "",
       amend ? "已修正上一次提交" : "提交完成",
       async () => {
-        await ipc.commit(message, amend);
+        await ipc.commit(message, amend, noVerify);
       },
     );
     // 分离 HEAD：提交不挂在任何分支上，提示把提交挂回分支（工单 06）
@@ -2725,17 +2726,39 @@ export const useRepo = create<RepoState>((set, get) => ({
   },
 
   remote: async (op) => {
-    const busyText = op === "fetch" ? "抓取中…" : op === "pull" ? "拉取中…" : "推送中…";
+    const busyText =
+      op === "fetch"
+        ? "抓取中…"
+        : op === "pull"
+          ? "拉取中…"
+          : op === "pull-rebase"
+            ? "拉取并变基中…"
+            : "推送中…";
     await runWrite(
       set,
       get,
       busyText,
       "",
-      () => (op === "fetch" ? ipc.fetch() : op === "pull" ? ipc.pull() : ipc.push()),
+      () =>
+        op === "fetch"
+          ? ipc.fetch()
+          : op === "pull"
+            ? ipc.pull(false)
+            : op === "pull-rebase"
+              ? ipc.pull(true)
+              : ipc.push(false),
       {
+        refreshOnError: op === "pull-rebase",
         onError: async (e, id) => {
           const err = await asGitError(e);
-          // 分叉拉取 → 引导确认合并（票 04）；推送无上游 → 弹框建立关联
+          if (op === "pull-rebase") {
+            const st = get().status;
+            if (st?.operation === "rebase") {
+              return `变基产生冲突：${st.unmerged.length} 个冲突文件，点开处理或中止变基。`;
+            }
+            return undefined;
+          }
+          // 分叉拉取 → 引导确认合并或变基；推送无上游 → 弹框建立关联；推送非快进 → 引导拉取或安全强推
           if (op === "pull" && err.kind === "NonFastForward") {
             get().dismissToast(id);
             const upstream = get().summary?.upstream;
@@ -2748,9 +2771,56 @@ export const useRepo = create<RepoState>((set, get) => ({
             await get().pushUpstreamFlow();
             return null;
           }
+          if (op === "push" && err.kind === "NonFastForward") {
+            get().dismissToast(id);
+            const branch = get().currentBranch() ?? "";
+            get().openDialog({
+              title: "推送被拒（非快进）",
+              message: `远程分支与本地 ${branch} 历史分叉（例如刚做过 amend / 变基，或远程有新提交）。可选择先拉取合并/变基，或在确认重写远程历史时安全强推（--force-with-lease）。`,
+              actions: [
+                {
+                  label: "拉取并变基",
+                  kind: "primary",
+                  run: () => void get().remote("pull-rebase"),
+                },
+                {
+                  label: "安全强推（--force-with-lease）",
+                  kind: "danger",
+                  run: () => {
+                    void runWrite(set, get, "安全强推中…", "", () => ipc.push(true));
+                  },
+                },
+              ],
+            });
+            return null;
+          }
         },
       },
     );
+  },
+
+  forcePushFlow: (remote) => {
+    const branch = get().currentBranch();
+    if (!branch) {
+      get().pushToast("err", "当前不在常规分支上，无法推送");
+      return;
+    }
+    const target = remote ? `${remote}/${branch}` : (get().summary?.upstream ?? branch);
+    get().openDialog({
+      title: "安全强推（--force-with-lease）",
+      message: `将使用本地 ${branch} 覆盖远程 ${target}。若远程自上次抓取后已有他人新提交，Git 会自动拒绝本次强推（比 --force 安全）。`,
+      actions: [
+        {
+          label: "确认安全强推",
+          kind: "danger",
+          run: () => {
+            void runWrite(set, get, "安全强推中…", "", () =>
+              remote ? ipc.pushTo(remote, branch, true) : ipc.push(true),
+            );
+          },
+        },
+      ],
+    });
   },
 
   /** 当前分支名；分离 HEAD / 空仓库返回 null（无法作为 push 目标） */
@@ -2860,7 +2930,7 @@ export const useRepo = create<RepoState>((set, get) => ({
     const branch = get().summary?.branch ?? get().meta?.branch ?? "";
     get().openDialog({
       title: "本地与远程分叉",
-      message: `无法快进。把 ${refName} 合并到当前分支 ${branch}？`,
+      message: `无法快进。选择将 ${refName} 合并到当前分支 ${branch}，或使用拉取并变基（pull --rebase）：`,
       actions: [
         {
           label: `合并 ${refName}`,
@@ -2887,6 +2957,13 @@ export const useRepo = create<RepoState>((set, get) => ({
             );
           },
         },
+        {
+          label: "拉取并变基（--rebase）",
+          kind: "ghost",
+          run: () => {
+            void get().remote("pull-rebase");
+          },
+        },
       ],
     });
   },
@@ -2901,18 +2978,26 @@ export const useRepo = create<RepoState>((set, get) => ({
     set({ conflictView: null, conflictDialogOpen: false, conflictChoices: {} });
   },
 
-  stashFlow: () => {
+  stashFlow: (paths) => {
+    const partial = paths && paths.length > 0;
     get().openDialog({
-      title: "贮藏改动",
-      message: "把工作区全部改动（含未跟踪文件）存入贮藏。",
+      title: partial ? `贮藏选中的 ${paths.length} 个文件` : "贮藏改动",
+      message: partial
+        ? "仅将下列文件的改动存入贮藏，其余工作区改动保持不动。"
+        : "把工作区改动存入贮藏，可选择是否包含未跟踪文件。",
+      files: partial ? paths : undefined,
       input: { placeholder: "描述（可选）" },
+      checkbox: { label: "包含未跟踪文件（-u）", initial: true },
       actions: [
         {
           label: "贮藏",
           kind: "primary",
-          run: (message) => {
+          run: (message, includeUntracked) => {
             void runWrite(set, get, "贮藏中…", "已存入贮藏", async () => {
-              await ipc.stashPush(message.trim() || undefined);
+              await ipc.stashPush(message.trim() || undefined, {
+                includeUntracked: Boolean(includeUntracked),
+                paths: partial ? paths : undefined,
+              });
             });
           },
         },
@@ -3355,6 +3440,35 @@ export const useRepo = create<RepoState>((set, get) => ({
     }
     const current = get().summary?.branch ?? get().meta?.branch ?? "";
     if (!current || branch === current) return;
+    const runMerge = (mode: "default" | "no-ff" | "squash") => {
+      const okMsg =
+        mode === "squash"
+          ? `已压缩合并 ${branch} 到暂存区，请填写提交信息完成提交`
+          : `已合并 ${branch} 到 ${current}`;
+      void runWrite(
+        set,
+        get,
+        `合并 ${branch}…`,
+        okMsg,
+        async () => {
+          if (mode === "default") await ipc.mergeRef(branch);
+          else await ipc.mergeRef(branch, mode);
+        },
+        {
+          refreshOnError: true,
+          onError: () => {
+            const st = get().status;
+            if (st?.operation === "merge") {
+              return `合并产生冲突：${st.unmerged.length} 个冲突文件，点开冲突文件处理或中止。`;
+            }
+          },
+        },
+      ).then((ok) => {
+        if (ok && mode === "squash") {
+          set({ mainTab: "changes" });
+        }
+      });
+    };
     get().openDialog({
       title: "合并分支",
       message: `把 ${branch} 合并到当前分支 ${current}。产生冲突时会进入冲突解决流程。`,
@@ -3362,26 +3476,17 @@ export const useRepo = create<RepoState>((set, get) => ({
         {
           label: `合并 ${branch}`,
           kind: "primary",
-          run: () => {
-            void runWrite(
-              set,
-              get,
-              `合并 ${branch}…`,
-              `已合并 ${branch} 到 ${current}`,
-              async () => {
-                await ipc.mergeRef(branch);
-              },
-              {
-                refreshOnError: true,
-                onError: () => {
-                  const st = get().status;
-                  if (st?.operation === "merge") {
-                    return `合并产生冲突：${st.unmerged.length} 个冲突文件，点开冲突文件处理或中止。`;
-                  }
-                },
-              },
-            );
-          },
+          run: () => runMerge("default"),
+        },
+        {
+          label: "保留合并提交（--no-ff）",
+          kind: "ghost",
+          run: () => runMerge("no-ff"),
+        },
+        {
+          label: "压缩合并（--squash）",
+          kind: "ghost",
+          run: () => runMerge("squash"),
         },
       ],
     });

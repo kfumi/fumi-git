@@ -81,11 +81,22 @@ export interface FileStat {
   binary: boolean;
 }
 
+/** GPG / SSH 提交签名校验信息（来自 git show %G? / %GS / %GK） */
+export interface CommitSignature {
+  /** G(有效) / B(无效) / U(有效但未知信任) / X(签名过期) / Y(密钥过期) / R(吊销) / E(无法校验) */
+  status: string;
+  signer: string;
+  key: string;
+}
+
+export type MergeMode = 'default' | 'no-ff' | 'squash';
+
 export interface CommitDetail {
   meta: CommitEntry;
   body: string;
   files: FileStat[];
   patch: string | null;
+  signature?: CommitSignature | null;
 }
 
 export interface FileEntry {
@@ -290,4 +301,33 @@ export interface CompareResult {
   files: FileStat[];
   /** 统一 diff 全文；两端内容一致（无差异）为 null */
   patch: string | null;
+}
+
+/** 单次 git CLI 执行的只读日志条目（Git 命令日志抽屉用） */
+export interface GitCommandLogEntry {
+  id: number;
+  /** unix 毫秒时间戳 */
+  timestamp: number;
+  cwd: string | null;
+  command: string;
+  exit_code: number | null;
+  success: boolean;
+  duration_ms: number;
+  stderr: string;
+}
+
+/** 二进制/图片单侧信息 */
+export interface BinarySide {
+  size: number;
+  data_url: string | null;
+}
+
+/** 图片与二进制文件 Diff 信息 */
+export interface BinaryDiffInfo {
+  path: string;
+  is_image: boolean;
+  mime: string | null;
+  old: BinarySide | null;
+  new: BinarySide | null;
+  too_large: boolean;
 }

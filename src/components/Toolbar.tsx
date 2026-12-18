@@ -17,6 +17,7 @@ import {
   Search,
   Settings,
   Sun,
+  Terminal,
   X,
 } from "lucide-react";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
@@ -32,6 +33,7 @@ import {
 } from "../lib/menus";
 import { splitRemoteRef } from "../lib/refs";
 import { useRepo } from "../stores/repo";
+import { useCommandLog } from "../stores/commandLog";
 import { useTheme } from "../theme";
 import { useAppearance } from "../appearance";
 import type { ThemeMode } from "../lib/types";
@@ -69,8 +71,12 @@ export function Toolbar() {
   const copyRemoteUrl = useRepo((s) => s.copyRemoteUrl);
   const pushToFlow = useRepo((s) => s.pushToFlow);
   const pushAllRemotesFlow = useRepo((s) => s.pushAllRemotesFlow);
+  const forcePushFlow = useRepo((s) => s.forcePushFlow);
   const refresh = useRepo((s) => s.refresh);
   const openSettings = useAppearance((s) => s.openSettings);
+  const cmdLogOpen = useCommandLog((s) => s.open);
+  const cmdLogUnreadErrors = useCommandLog((s) => s.unreadErrors);
+  const toggleCmdLog = useCommandLog((s) => s.toggle);
   const { mode, setMode } = useTheme();
   const [busy, setBusy] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -79,6 +85,8 @@ export function Toolbar() {
   const [searchMode, setSearchMode] = useState<SearchMode>("local");
   const [searchDraft, setSearchDraft] = useState("");
   const [searchModeMenu, setSearchModeMenu] = useState<{ x: number; y: number } | null>(null);
+  // 拉取下拉：{ 锚点 }，提供快进拉取 / 拉取并变基
+  const [pullMenu, setPullMenu] = useState<{ x: number; y: number } | null>(null);
   // 推送下拉：{ 锚点 }，菜单挂在 caret 按钮下方
   const [pushMenu, setPushMenu] = useState<{ x: number; y: number } | null>(null);
   // 仓库切换下拉：同样挂在仓库名按钮下方
@@ -92,7 +100,7 @@ export function Toolbar() {
 
   if (!meta) return null;
 
-  const run = async (op: "fetch" | "pull" | "push") => {
+  const run = async (op: "fetch" | "pull" | "pull-rebase" | "push") => {
     setBusy(op);
     await remote(op);
     setBusy(null);
@@ -142,6 +150,15 @@ export function Toolbar() {
       items.push({
         label: `推送到全部远程（${remotes.join("、")}）`,
         onSelect: () => void pushAllRemotesFlow(),
+      });
+    }
+    if (upstreamRemote) {
+      items.push({ kind: "separator" });
+      items.push({
+        label: "安全强推到上游…",
+        hint: "--force-with-lease",
+        danger: true,
+        onSelect: () => forcePushFlow(),
       });
     }
     return items;
@@ -240,163 +257,202 @@ export function Toolbar() {
   const detached = detachedHead(summary);
 
   return (
-    <div className="flex h-11 shrink-0 items-center gap-1 border-b border-brd bg-panel px-2.5">
-      <button
-        onClick={(e) => {
-          const r = e.currentTarget.getBoundingClientRect();
-          setRepoMenu({ x: r.left, y: r.bottom + 6 });
-        }}
-        title={meta.path}
-        aria-label="切换仓库"
-        className="flex h-7 items-center gap-2 rounded-md px-2 text-[0.8125rem] font-semibold text-ink transition-colors hover:bg-hover"
-      >
-        <span
-          className="h-1.5 w-1.5 shrink-0 rounded-full bg-ok shadow-[0_0_0_3px_var(--ok-soft)]"
-          aria-hidden
-        />
-        <span className="min-w-0 max-w-[150px] truncate">{meta.name}</span>
-        <ChevronDown
-          size={11}
-          aria-hidden
-          className={"shrink-0 text-faint transition-transform duration-150 " + (repoMenu ? "rotate-180" : "")}
-        />
-      </button>
-      {repoMenu && (
-        <ContextMenu
-          x={repoMenu.x}
-          y={repoMenu.y}
-          items={repoMenuItems()}
-          onClose={() => setRepoMenu(null)}
-        />
-      )}
-      {/* 分支 chip：点击展开下拉面板（本地/远程分支切换 + 操作），↑↓ 为与上游的差数 */}
-      <button
-        onClick={(e) => {
-          const r = e.currentTarget.getBoundingClientRect();
-          setBranchPanel({ x: r.left, y: r.bottom + 6 });
-        }}
-        title="切换分支"
-        aria-label="切换分支"
-        aria-haspopup="menu"
-        className={
-          "flex h-7 max-w-[260px] items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors " +
-          (branchPanel
-            ? "border-accent/60 bg-accent-soft text-ink"
-            : "border-brd-soft bg-panel2/80 text-ink hover:border-brd hover:bg-panel2")
-        }
-      >
-        <GitBranch size={12} className="shrink-0 text-accent-ink" aria-hidden />
-        <span className="min-w-0 truncate font-mono text-[0.71875rem]">
-          {detached ? "HEAD（分离）" : (summary?.branch ?? meta.branch)}
-        </span>
-        {summary?.upstream && (summary.ahead > 0 || summary.behind > 0) && (
-          <span className="tnum flex shrink-0 items-center gap-1 text-[0.65625rem] font-normal">
-            {summary.ahead > 0 && (
-              <span className="flex items-center text-ok">
-                <ArrowUp size={9} aria-hidden />
-                {summary.ahead}
-              </span>
-            )}
-            {summary.behind > 0 && (
-              <span className="flex items-center text-warn">
-                <ArrowDown size={9} aria-hidden />
-                {summary.behind}
-              </span>
-            )}
-          </span>
-        )}
-        <ChevronDown
-          size={11}
-          aria-hidden
-          className={"shrink-0 text-faint transition-transform duration-150 " + (branchPanel ? "rotate-180" : "")}
-        />
-      </button>
-      {branchPanel && (
-        <ContextMenu
-          x={branchPanel.x}
-          y={branchPanel.y}
-          width={260}
-          items={branchPanelItems()}
-          onClose={() => setBranchPanel(null)}
-        />
-      )}
-      {rowMenu && (
-        <ContextMenu
-          x={rowMenu.x}
-          y={rowMenu.y}
-          items={rowMenuItems()}
-          onClose={() => setRowMenu(null)}
-        />
-      )}
-      <div className="mx-1 h-3.5 w-px shrink-0 bg-brd-soft" aria-hidden />
-      {/* 同步动作：极简无框动作组 */}
-      <div className="flex h-7 shrink-0 items-center gap-0.5">
+    <div className="flex shrink-0 flex-wrap items-center gap-x-1 border-b border-brd bg-panel px-2.5 xl:flex-nowrap">
+      {/* 组 1：仓库切换 + 分支切换 + 同步动作（始终在第一行左侧） */}
+      <div className="order-1 flex h-11 min-w-0 items-center gap-1">
         <button
-          disabled={busy !== null || detached !== null}
-          onClick={() => void run("pull")}
-          title={detached ? DETACHED_HINT : undefined}
-          className="flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-dim transition-colors hover:bg-hover hover:text-ink disabled:opacity-40"
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            setRepoMenu({ x: r.left, y: r.bottom + 6 });
+          }}
+          title={meta.path}
+          aria-label="切换仓库"
+          className="flex h-7 min-w-0 items-center gap-2 rounded-md px-2 text-[0.8125rem] font-semibold text-ink transition-colors hover:bg-hover"
         >
-          {busy === "pull" ? (
-            <LoaderCircle size={12} className="animate-spin" aria-hidden />
-          ) : (
-            <ArrowDownToLine size={12} aria-hidden />
-          )}
-          拉取
+          <span
+            className="h-1.5 w-1.5 shrink-0 rounded-full bg-ok shadow-[0_0_0_3px_var(--ok-soft)]"
+            aria-hidden
+          />
+          <span className="min-w-0 max-w-[140px] truncate">{meta.name}</span>
+          <ChevronDown
+            size={11}
+            aria-hidden
+            className={"shrink-0 text-faint transition-transform duration-150 " + (repoMenu ? "rotate-180" : "")}
+          />
         </button>
-        {/* 推送 = 分裂按钮：主体推上游，caret 选远程（多远程仓库需要） */}
-        <div className="relative flex h-7 items-center">
+        {repoMenu && (
+          <ContextMenu
+            x={repoMenu.x}
+            y={repoMenu.y}
+            items={repoMenuItems()}
+            onClose={() => setRepoMenu(null)}
+          />
+        )}
+        {/* 分支 chip：点击展开下拉面板（本地/远程分支切换 + 操作），↑↓ 为与上游的差数 */}
+        <button
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            setBranchPanel({ x: r.left, y: r.bottom + 6 });
+          }}
+          title="切换分支"
+          aria-label="切换分支"
+          aria-haspopup="menu"
+          className={
+            "flex h-7 min-w-0 max-w-[220px] items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors " +
+            (branchPanel
+              ? "border-accent/60 bg-accent-soft text-ink"
+              : "border-brd-soft bg-panel2/80 text-ink hover:border-brd hover:bg-panel2")
+          }
+        >
+          <GitBranch size={12} className="shrink-0 text-accent-ink" aria-hidden />
+          <span className="min-w-0 truncate font-mono text-[0.71875rem]">
+            {detached ? "HEAD（分离）" : (summary?.branch ?? meta.branch)}
+          </span>
+          {summary?.upstream && (summary.ahead > 0 || summary.behind > 0) && (
+            <span className="tnum flex shrink-0 items-center gap-1 text-[0.65625rem] font-normal">
+              {summary.ahead > 0 && (
+                <span className="flex items-center text-ok">
+                  <ArrowUp size={9} aria-hidden />
+                  {summary.ahead}
+                </span>
+              )}
+              {summary.behind > 0 && (
+                <span className="flex items-center text-warn">
+                  <ArrowDown size={9} aria-hidden />
+                  {summary.behind}
+                </span>
+              )}
+            </span>
+          )}
+          <ChevronDown
+            size={11}
+            aria-hidden
+            className={"shrink-0 text-faint transition-transform duration-150 " + (branchPanel ? "rotate-180" : "")}
+          />
+        </button>
+        {branchPanel && (
+          <ContextMenu
+            x={branchPanel.x}
+            y={branchPanel.y}
+            width={260}
+            items={branchPanelItems()}
+            onClose={() => setBranchPanel(null)}
+          />
+        )}
+        {rowMenu && (
+          <ContextMenu
+            x={rowMenu.x}
+            y={rowMenu.y}
+            items={rowMenuItems()}
+            onClose={() => setRowMenu(null)}
+          />
+        )}
+        <div className="mx-1 h-3.5 w-px shrink-0 bg-brd-soft" aria-hidden />
+        {/* 同步动作：极简无框动作组；极窄屏自动隐藏文字保留图标与 tooltip */}
+        <div className="flex h-7 shrink-0 items-center gap-0.5">
+          {/* 拉取 = 分裂按钮：主体快进拉取，caret 可选拉取并变基（pull --rebase） */}
+          <div className="relative flex h-7 items-center">
+            <button
+              disabled={busy !== null || detached !== null}
+              onClick={() => void run("pull")}
+              title={detached ? DETACHED_HINT : "拉取（--ff-only）"}
+              className="flex h-7 items-center gap-1.5 rounded-l-md pl-2 pr-1 text-xs text-dim transition-colors hover:bg-hover hover:text-ink disabled:opacity-40"
+            >
+              {busy === "pull" || busy === "pull-rebase" ? (
+                <LoaderCircle size={12} className="animate-spin" aria-hidden />
+              ) : (
+                <ArrowDownToLine size={12} aria-hidden />
+              )}
+              <span className="hidden sm:inline">拉取</span>
+            </button>
+            <button
+              disabled={busy !== null || detached !== null}
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                setPullMenu({ x: r.left, y: r.bottom + 6 });
+              }}
+              title={detached ? DETACHED_HINT : "选择拉取方式"}
+              aria-label="选择拉取方式"
+              className="flex h-7 w-4 items-center justify-center rounded-r-md text-faint transition-colors hover:bg-hover hover:text-ink disabled:opacity-40"
+            >
+              <ChevronDown size={10} aria-hidden />
+            </button>
+            {pullMenu && (
+              <ContextMenu
+                x={pullMenu.x}
+                y={pullMenu.y}
+                items={[
+                  {
+                    label: "快进拉取（默认）",
+                    hint: "--ff-only",
+                    onSelect: () => void run("pull"),
+                  },
+                  {
+                    label: "拉取并变基",
+                    hint: "--rebase",
+                    onSelect: () => void run("pull-rebase"),
+                  },
+                ]}
+                onClose={() => setPullMenu(null)}
+              />
+            )}
+          </div>
+          {/* 推送 = 分裂按钮：主体推上游，caret 选远程（多远程仓库需要） */}
+          <div className="relative flex h-7 items-center">
+            <button
+              disabled={busy !== null || detached !== null}
+              onClick={() => void run("push")}
+              title={detached ? DETACHED_HINT : pushTarget ? `推送到 ${pushTarget}` : "推送（尚未建立上游关联）"}
+              className="flex h-7 items-center gap-1.5 rounded-l-md pl-2 pr-1 text-xs text-dim transition-colors hover:bg-hover hover:text-ink disabled:opacity-40"
+            >
+              {busy === "push" ? (
+                <LoaderCircle size={12} className="animate-spin" aria-hidden />
+              ) : (
+                <ArrowUpFromLine size={12} aria-hidden />
+              )}
+              <span className="hidden sm:inline">推送</span>
+            </button>
+            <button
+              disabled={busy !== null || remotes.length === 0 || detached !== null}
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                setPushMenu({ x: r.left, y: r.bottom + 6 });
+              }}
+              title={detached ? DETACHED_HINT : "选择推送目标远程"}
+              aria-label="选择推送目标远程"
+              className="flex h-7 w-4 items-center justify-center rounded-r-md text-faint transition-colors hover:bg-hover hover:text-ink disabled:opacity-40"
+            >
+              <ChevronDown size={10} aria-hidden />
+            </button>
+            {pushMenu && (
+              <ContextMenu
+                x={pushMenu.x}
+                y={pushMenu.y}
+                items={pushMenuItems()}
+                onClose={() => setPushMenu(null)}
+              />
+            )}
+          </div>
           <button
             disabled={busy !== null || detached !== null}
-            onClick={() => void run("push")}
-            title={detached ? DETACHED_HINT : pushTarget ? `推送到 ${pushTarget}` : "推送（尚未建立上游关联）"}
-            className="flex h-7 items-center gap-1.5 rounded-l-md pl-2 pr-1 text-xs text-dim transition-colors hover:bg-hover hover:text-ink disabled:opacity-40"
+            onClick={() => void run("fetch")}
+            title={detached ? DETACHED_HINT : "抓取远程"}
+            className="flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-dim transition-colors hover:bg-hover hover:text-ink disabled:opacity-40"
           >
-            {busy === "push" ? (
+            {busy === "fetch" ? (
               <LoaderCircle size={12} className="animate-spin" aria-hidden />
             ) : (
-              <ArrowUpFromLine size={12} aria-hidden />
+              <Download size={12} aria-hidden />
             )}
-            推送
+            <span className="hidden sm:inline">抓取</span>
           </button>
-          <button
-            disabled={busy !== null || remotes.length === 0 || detached !== null}
-            onClick={(e) => {
-              const r = e.currentTarget.getBoundingClientRect();
-              setPushMenu({ x: r.left, y: r.bottom + 6 });
-            }}
-            title={detached ? DETACHED_HINT : "选择推送目标远程"}
-            aria-label="选择推送目标远程"
-            className="flex h-7 w-4 items-center justify-center rounded-r-md text-faint transition-colors hover:bg-hover hover:text-ink disabled:opacity-40"
-          >
-            <ChevronDown size={10} aria-hidden />
-          </button>
-          {pushMenu && (
-            <ContextMenu
-              x={pushMenu.x}
-              y={pushMenu.y}
-              items={pushMenuItems()}
-              onClose={() => setPushMenu(null)}
-            />
-          )}
         </div>
-        <button
-          disabled={busy !== null || detached !== null}
-          onClick={() => void run("fetch")}
-          title={detached ? DETACHED_HINT : undefined}
-          className="flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-dim transition-colors hover:bg-hover hover:text-ink disabled:opacity-40"
-        >
-          {busy === "fetch" ? (
-            <LoaderCircle size={12} className="animate-spin" aria-hidden />
-          ) : (
-            <Download size={12} aria-hidden />
-          )}
-          抓取
-        </button>
       </div>
-      {/* 图谱筛选与搜索同排 */}
-      <div className="mx-1 h-3.5 w-px shrink-0 bg-brd-soft" aria-hidden />
-      <FilterBar />
+
+      {/* 组 2：图谱筛选 + 搜索框。宽屏（>=1280px）单排居中；窄屏自动折到第二行完整展示，不被挤成箭头 */}
+      <div className="order-3 flex h-9 w-full min-w-0 items-center gap-1 border-t border-brd-soft xl:order-2 xl:h-11 xl:w-auto xl:flex-1 xl:border-t-0">
+        <div className="mx-1 hidden h-3.5 w-px shrink-0 bg-brd-soft xl:block" aria-hidden />
+        <FilterBar />
       {(() => {
         const modeLabel: Record<SearchMode, string> = {
           local: "当前页",
@@ -444,7 +500,7 @@ export function Toolbar() {
         return (
           <div
             className={
-              "ml-auto flex h-7 min-w-[210px] max-w-[310px] flex-1 items-center gap-1.5 rounded-lg border px-1.5 text-xs text-faint transition-all focus-within:border-accent/60 focus-within:bg-bg focus-within:shadow-[0_0_0_3px_var(--accent-soft)] " +
+              "ml-auto flex h-7 min-w-[160px] max-w-[310px] flex-1 items-center gap-1.5 rounded-lg border px-1.5 text-xs text-faint transition-all focus-within:border-accent/60 focus-within:bg-bg focus-within:shadow-[0_0_0_3px_var(--accent-soft)] " +
               (serverActive
                 ? "border-accent/40 bg-accent-soft/50"
                 : "border-transparent bg-panel2/80 hover:border-brd")
@@ -524,54 +580,77 @@ export function Toolbar() {
           </div>
         );
       })()}
-      <div className="mx-0.5 h-4 w-px shrink-0 bg-brd-soft" aria-hidden />
-      <button
-        type="button"
-        onClick={openCommandPalette}
-        title="命令面板（Ctrl+K）"
-        aria-label="命令面板（Ctrl+K）"
-        className="btn-ghost icon-btn"
-      >
-        <Command size={13} aria-hidden />
-      </button>
-      <OpenTargetButton />
-      <button
-        className="btn-ghost icon-btn"
-        title="操作记录（Reflog 后悔药）"
-        aria-label="操作记录（Reflog）"
-        onClick={openReflog}
-      >
-        <History size={13} aria-hidden />
-      </button>
-      <button
-        className="btn-ghost icon-btn disabled:opacity-50"
-        title="刷新"
-        aria-label="刷新"
-        disabled={refreshing}
-        onClick={() => void doRefresh()}
-      >
-        {refreshing ? (
-          <LoaderCircle size={13} className="animate-spin" aria-hidden />
-        ) : (
-          <RotateCw size={13} aria-hidden />
-        )}
-      </button>
-      <button
-        className="btn-ghost icon-btn"
-        title={`主题：${mode === "dark" ? "深色" : mode === "light" ? "浅色" : "跟随系统"}`}
-        aria-label="切换主题"
-        onClick={() => setMode(MODES[(MODES.indexOf(mode) + 1) % MODES.length])}
-      >
-        <ThemeIcon size={13} aria-hidden />
-      </button>
-      <button
-        className="btn-ghost icon-btn"
-        title="设置（字体 / 字号 / 缩放）"
-        aria-label="设置"
-        onClick={openSettings}
-      >
-        <Settings size={13} aria-hidden />
-      </button>
+      </div>
+
+      {/* 组 3：右侧工具图标组（窄屏留在第一行最右端，始终完整可见不被裁切） */}
+      <div className="order-2 ml-auto flex h-11 shrink-0 items-center gap-1 xl:order-3 xl:ml-0">
+        <div className="mx-0.5 hidden h-4 w-px shrink-0 bg-brd-soft xl:block" aria-hidden />
+        <button
+          type="button"
+          onClick={openCommandPalette}
+          title="命令面板（Ctrl+K）"
+          aria-label="命令面板（Ctrl+K）"
+          className="btn-ghost icon-btn"
+        >
+          <Command size={13} aria-hidden />
+        </button>
+        <OpenTargetButton />
+        <button
+          className="btn-ghost icon-btn"
+          title="操作记录（Reflog 后悔药）"
+          aria-label="操作记录（Reflog）"
+          onClick={openReflog}
+        >
+          <History size={13} aria-hidden />
+        </button>
+        <button
+          className={
+            "btn-ghost icon-btn relative " +
+            (cmdLogOpen ? "!bg-accent-soft !text-accent-ink" : "")
+          }
+          title="Git 命令日志（Ctrl+`）"
+          aria-label="Git 命令日志"
+          aria-pressed={cmdLogOpen}
+          onClick={toggleCmdLog}
+        >
+          <Terminal size={13} aria-hidden />
+          {cmdLogUnreadErrors > 0 && !cmdLogOpen && (
+            <span
+              className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-bad"
+              aria-hidden
+            />
+          )}
+        </button>
+        <button
+          className="btn-ghost icon-btn disabled:opacity-50"
+          title="刷新"
+          aria-label="刷新"
+          disabled={refreshing}
+          onClick={() => void doRefresh()}
+        >
+          {refreshing ? (
+            <LoaderCircle size={13} className="animate-spin" aria-hidden />
+          ) : (
+            <RotateCw size={13} aria-hidden />
+          )}
+        </button>
+        <button
+          className="btn-ghost icon-btn"
+          title={`主题：${mode === "dark" ? "深色" : mode === "light" ? "浅色" : "跟随系统"}`}
+          aria-label="切换主题"
+          onClick={() => setMode(MODES[(MODES.indexOf(mode) + 1) % MODES.length])}
+        >
+          <ThemeIcon size={13} aria-hidden />
+        </button>
+        <button
+          className="btn-ghost icon-btn"
+          title="设置（字体 / 字号 / 缩放）"
+          aria-label="设置"
+          onClick={openSettings}
+        >
+          <Settings size={13} aria-hidden />
+        </button>
+      </div>
     </div>
   );
 }

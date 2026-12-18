@@ -1,8 +1,11 @@
 // 右下（历史 tab）：提交详情文件 diff —— 点击右上文件列表打开/切换，多 tab 可关闭
 // 右栏（改动 tab）：工作区单文件 diff 面板，选中工作区文件时才出现
+import { useState } from "react";
 import { X, FileDiff } from "lucide-react";
 import { useRepo } from "../stores/repo";
 import { DiffView, DetailDiff } from "./DiffView";
+import { BinaryDiffView, isBinaryPatch } from "./BinaryDiffView";
+import { ContextMenu, type MenuItem } from "./ContextMenu";
 
 const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
@@ -13,9 +16,40 @@ export function FileDiffTabs() {
   const active = useRepo((s) => s.detailFile);
   const openDetailFile = useRepo((s) => s.openDetailFile);
   const closeDetailFile = useRepo((s) => s.closeDetailFile);
+  const copyText = useRepo((s) => s.copyText);
+  const revealFile = useRepo((s) => s.revealFile);
+  const [tabMenu, setTabMenu] = useState<{ x: number; y: number; path: string } | null>(null);
 
   // 父层只在 openFiles 非空时挂载本组件；detail 缺失（理论不可达）时安静退场
   if (!detail) return null;
+
+  const tabMenuItems = (path: string): MenuItem[] => {
+    const others = openFiles.filter((p) => p !== path);
+    const stat = detail.files.find((f) => f.path === path);
+    return [
+      { label: "复制文件路径", onSelect: () => void copyText(path, "文件路径") },
+      {
+        label: "在资源管理器中定位",
+        disabled: stat?.status === "D",
+        onSelect: () => void revealFile(path),
+      },
+      { kind: "separator" },
+      { label: "关闭标签页", onSelect: () => closeDetailFile(path) },
+      {
+        label: "关闭其他标签页",
+        disabled: others.length === 0,
+        onSelect: () => {
+          for (const p of others) closeDetailFile(p);
+        },
+      },
+      {
+        label: "关闭全部标签页",
+        onSelect: () => {
+          for (const p of [...openFiles]) closeDetailFile(p);
+        },
+      },
+    ];
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-panel">
@@ -23,6 +57,16 @@ export function FileDiffTabs() {
         {openFiles.map((path) => (
           <div
             key={path}
+            onMouseDown={(e) => {
+              if (e.button === 1) {
+                e.preventDefault();
+                closeDetailFile(path);
+              }
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setTabMenu({ x: e.clientX, y: e.clientY, path });
+            }}
             className={
               "flex h-7 shrink-0 items-center rounded-md pl-2.5 pr-1 text-[0.6875rem] transition-colors " +
               (path === active
@@ -48,6 +92,14 @@ export function FileDiffTabs() {
           </div>
         ))}
       </div>
+      {tabMenu && (
+        <ContextMenu
+          x={tabMenu.x}
+          y={tabMenu.y}
+          items={tabMenuItems(tabMenu.path)}
+          onClose={() => setTabMenu(null)}
+        />
+      )}
       <div className="min-h-0 flex-1 overflow-auto p-3">
         {loading ? (
           <p className="text-xs text-faint">加载 diff…</p>
@@ -92,14 +144,14 @@ export function WorkDiffView() {
       <div className="min-h-0 flex-1 overflow-auto p-3">
         {loading ? (
           <p className="text-xs text-faint">加载 diff…</p>
-        ) : workDiff ? (
+        ) : workDiff && !isBinaryPatch(workDiff) ? (
           <DiffView
             patch={workDiff}
             filePath={workFile}
             partialMode={workStaged ? "staged" : "unstaged"}
           />
         ) : (
-          <p className="text-xs text-faint">无文本变更（可能是二进制文件）</p>
+          <BinaryDiffView mode="worktree" staged={workStaged} path={workFile} />
         )}
       </div>
     </div>

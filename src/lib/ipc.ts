@@ -7,6 +7,7 @@ import type {
   AiConfigView,
   AiError,
   AppConfig,
+  BinaryDiffInfo,
   BranchSummary,
   CommitDetail,
   CompareResult,
@@ -14,10 +15,12 @@ import type {
   ConflictSuggestion,
   ConflictVersions,
   FileHistoryEntry,
+  GitCommandLogEntry,
   GitError,
   GitOperation,
   LogFilter,
   LogPage,
+  MergeMode,
   OpenTarget,
   RebaseCommit,
   RebaseTodoItem,
@@ -96,7 +99,15 @@ export const ipc = {
   getBranchSummary: () => cmd<BranchSummary>("get_branch_summary"),
 
   switchBranch: (name: string) => cmd<void>("switch_branch", { name }),
-  stashPush: (message?: string) => cmd<void>("stash_push", { message }),
+  stashPush: (
+    message?: string,
+    opts?: { includeUntracked?: boolean; paths?: string[] },
+  ) =>
+    cmd<void>("stash_push", {
+      message,
+      includeUntracked: opts?.includeUntracked,
+      paths: opts?.paths,
+    }),
   stashList: () => cmd<StashEntry[]>("stash_list"),
   stashDiff: (index: number) => cmd<string>("stash_diff", { index }),
   stashApply: (index: number, pop: boolean) => cmd<void>("stash_apply", { index, pop }),
@@ -140,19 +151,24 @@ export const ipc = {
 
   stage: (paths: string[]) => cmd<void>("stage_paths", { paths }),
   unstage: (paths: string[]) => cmd<void>("unstage_paths", { paths }),
-  commit: (message: string, amend?: boolean) =>
-    cmd<string>("commit_staged", { message, amend: amend ?? false }),
+  commit: (message: string, amend?: boolean, noVerify?: boolean) =>
+    cmd<string>("commit_staged", {
+      message,
+      amend: amend ?? false,
+      noVerify: noVerify ?? false,
+    }),
   /** HEAD 的完整提交信息（amend 勾选时预填） */
   getLastCommitMessage: () => cmd<string>("get_last_commit_message"),
 
   /** 抓取指定远程；省略 remote 时抓取全部远程 */
   fetch: (remote?: string) => cmd<string>("fetch_remote", { remote: remote ?? null }),
-  pull: () => cmd<string>("pull_remote"),
-  push: () => cmd<string>("push_remote"),
+  pull: (rebase = false) => cmd<string>("pull_remote", { rebase }),
+  push: (forceWithLease = false) => cmd<string>("push_remote", { forceWithLease }),
   pushUpstream: (remote: string, branch: string) =>
     cmd<string>("push_upstream", { remote, branch }),
   /** 推到指定远程的同名分支（不建立上游）——多远程仓库用 */
-  pushTo: (remote: string, branch: string) => cmd<string>("push_to", { remote, branch }),
+  pushTo: (remote: string, branch: string, forceWithLease = false) =>
+    cmd<string>("push_to", { remote, branch, forceWithLease }),
   /** 当前分支推到所有远程 */
   pushAllRemotes: (branch: string) => cmd<string>("push_all_remotes", { branch }),
   listRemotes: () => cmd<string[]>("list_remotes"),
@@ -160,7 +176,8 @@ export const ipc = {
   remoteUrl: (remote: string) => cmd<string>("remote_url", { remote }),
   /** 全量引用（分支 / 标签 / 远程 ref）——侧栏数据源，与 get_log 的分页无关 */
   listRefs: () => cmd<RefEntry[]>("list_refs"),
-  mergeRef: (refName: string) => cmd<string>("merge_upstream", { refName }),
+  mergeRef: (refName: string, mode?: MergeMode) =>
+    cmd<string>("merge_upstream", { refName, mode: mode ?? null }),
   abortOperation: (op: GitOperation) => cmd<void>("abort_operation", { op }),
   conflictVersions: (path: string) => cmd<ConflictVersions>("conflict_versions", { path }),
   /** 工作区文件原文（冲突解决视图展示结果用） */
@@ -286,12 +303,38 @@ export const ipc = {
     path: string,
     regions: ConflictRegionInput[],
   ) => cmd<ConflictSuggestion[]>("suggest_conflict_resolutions", { requestId, path, regions }),
+
+  // ── Git 命令日志（只读审计） ──
+  getCommandLogs: () => cmd<GitCommandLogEntry[]>("get_command_logs"),
+  clearCommandLogs: () => cmd<void>("clear_command_logs"),
+
+  // ── 图片与二进制文件 Diff ──
+  getWorktreeBinaryDiff: (staged: boolean, path: string) =>
+    cmd<BinaryDiffInfo>("get_worktree_binary_diff", { staged, path }),
+  getCommitBinaryDiff: (hash: string, path: string, oldPath?: string | null) =>
+    cmd<BinaryDiffInfo>("get_commit_binary_diff", {
+      hash,
+      path,
+      oldPath: oldPath ?? null,
+    }),
 };
 
 export function listenRepoChanged(cb: (change: RepoChange) => void): Promise<() => void> {
   // 动态引入避免模块级依赖事件 API 的类型噪音
   return import("@tauri-apps/api/event").then(({ listen }) =>
     listen<RepoChange>("repo-changed", (e) => cb(e.payload)).then((un) => {
+      return () => {
+        un();
+      };
+    }),
+  );
+}
+
+export function listenGitCommandLog(
+  cb: (entry: GitCommandLogEntry) => void,
+): Promise<() => void> {
+  return import("@tauri-apps/api/event").then(({ listen }) =>
+    listen<GitCommandLogEntry>("git-command-log", (e) => cb(e.payload)).then((un) => {
       return () => {
         un();
       };

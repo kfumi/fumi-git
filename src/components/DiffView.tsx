@@ -13,6 +13,7 @@ import {
 import { computeWordDiff, type WordSegment } from "../lib/wordDiff";
 import { detectLanguage, tokenizeLine, type SyntaxKind, type SyntaxLang } from "../lib/syntax";
 import { useRepo } from "../stores/repo";
+import { BinaryDiffView, isBinaryPatch } from "./BinaryDiffView";
 
 export interface DiffLine {
   kind: "add" | "del" | "ctx" | "hunk" | "meta";
@@ -670,6 +671,10 @@ export function DetailDiff({
   detail: CommitDetail;
   selectedFile: string | null;
 }) {
+  const fileStat = useMemo(
+    () => (selectedFile ? detail.files.find((f) => f.path === selectedFile) ?? null : null),
+    [detail.files, selectedFile],
+  );
   const filePatch = useMemo(() => {
     if (!detail.patch || !selectedFile) return null;
     // 从整段 patch 中截取该文件的段落：按各段头部 `+++ b/<path>` 或 `--- a/<path>` 精确匹配
@@ -688,6 +693,16 @@ export function DetailDiff({
       <div className="rounded-lg border border-brd bg-panel2 p-3 text-xs text-faint">
         合并提交 — 无直接文件变更（父提交见上方）
       </div>
+    );
+  }
+  if (selectedFile && (fileStat?.binary || isBinaryPatch(filePatch))) {
+    return (
+      <BinaryDiffView
+        mode="commit"
+        hash={detail.meta.id}
+        path={selectedFile}
+        oldPath={fileStat?.old_path}
+      />
     );
   }
   if (!filePatch) return null;

@@ -135,6 +135,7 @@ function FilterButton({
   return (
     <button
       onClick={onClick}
+      title={label}
       aria-haspopup="menu"
       // 窄窗口下允许收缩：标签截断，不许把搜索框挤出去
       className={

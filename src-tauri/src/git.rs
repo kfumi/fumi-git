@@ -4,8 +4,12 @@
 //! 由此免费继承用户的 gitconfig、hooks、credential helper 与 SSH agent。
 //! 测试使用真实 git 在临时目录构造夹具仓库，不 mock git 本身。
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +55,155 @@ pub struct GitOutput {
     pub success: bool,
 }
 
+/// 单次 git 子进程执行的只读审计日志（供前端「Git 命令日志」抽屉展示）。
+#[derive(Debug, Clone, Serialize)]
+pub struct GitCommandLogEntry {
+    pub id: u64,
+    /// unix 毫秒时间戳
+    pub timestamp: i64,
+    /// 工作目录（若有）
+    pub cwd: Option<String>,
+    /// 脱敏后的完整命令（git <args...>）
+    pub command: String,
+    /// 进程退出码；未能启动或被信号终止时为 None
+    pub exit_code: Option<i32>,
+    pub success: bool,
+    /// 耗时（毫秒）
+    pub duration_ms: u64,
+    /// stderr（截断至上限，避免超大输出撑爆内存）
+    pub stderr: String,
+}
+
+const CMD_LOG_CAPACITY: usize = 300;
+const CMD_LOG_STDERR_LIMIT: usize = 4096;
+
+type CommandLogEmitter = Box<dyn Fn(&GitCommandLogEntry) + Send + Sync>;
+
+static CMD_LOG: OnceLock<Mutex<VecDeque<GitCommandLogEntry>>> = OnceLock::new();
+static CMD_LOG_SEQ: AtomicU64 = AtomicU64::new(1);
+static CMD_LOG_EMITTER: OnceLock<Mutex<Option<CommandLogEmitter>>> = OnceLock::new();
+
+fn cmd_log_buf() -> &'static Mutex<VecDeque<GitCommandLogEntry>> {
+    CMD_LOG.get_or_init(|| Mutex::new(VecDeque::with_capacity(CMD_LOG_CAPACITY)))
+}
+
+fn cmd_log_emitter() -> &'static Mutex<Option<CommandLogEmitter>> {
+    CMD_LOG_EMITTER.get_or_init(|| Mutex::new(None))
+}
+
+/// 注册日志实时推送回调（由 lib.rs 在启动时绑定到 Tauri event）。
+pub fn set_command_log_emitter(emitter: impl Fn(&GitCommandLogEntry) + Send + Sync + 'static) {
+    if let Ok(mut slot) = cmd_log_emitter().lock() {
+        *slot = Some(Box::new(emitter));
+    }
+}
+
+/// 返回环形缓冲区中全部历史命令日志（旧 → 新）。
+pub fn list_command_logs() -> Vec<GitCommandLogEntry> {
+    cmd_log_buf()
+        .lock()
+        .map(|b| b.iter().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// 清空命令日志缓冲区。
+pub fn clear_command_logs() {
+    if let Ok(mut b) = cmd_log_buf().lock() {
+        b.clear();
+    }
+}
+
+/// 对可能内嵌凭据的 HTTP(S) URL 做脱敏：`https://user:pass@host/repo` → `https://***@host/repo`。
+pub(crate) fn redact_credentials(s: &str) -> String {
+    let mut out = s.to_string();
+    for scheme in ["https://", "http://"] {
+        let mut search_from = 0;
+        while let Some(pos) = out[search_from..].find(scheme) {
+            let start = search_from + pos + scheme.len();
+            // 只在 authority 段（直到首个 '/' 或空白或引号）中查找 '@'
+            let rest = &out[start..];
+            let end_rel = rest
+                .find(|c: char| c == '/' || c.is_whitespace() || c == '"' || c == '\'')
+                .unwrap_or(rest.len());
+            let authority = &rest[..end_rel];
+            if let Some(at_rel) = authority.rfind('@') {
+                out.replace_range(start..start + at_rel, "***");
+                search_from = start + 4;
+            } else {
+                search_from = start + end_rel;
+            }
+        }
+    }
+    out
+}
+
+/// 把参数列表格式化为可读的命令行（带必要引号与凭据脱敏）。
+pub(crate) fn format_git_command(args: &[&str]) -> String {
+    let mut parts = Vec::with_capacity(args.len() + 1);
+    parts.push("git".to_string());
+    for arg in args {
+        let safe = redact_credentials(arg);
+        if safe.is_empty()
+            || safe
+                .chars()
+                .any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '\\')
+        {
+            let escaped = safe.replace('\\', "\\\\").replace('"', "\\\"");
+            parts.push(format!("\"{escaped}\""));
+        } else {
+            parts.push(safe);
+        }
+    }
+    parts.join(" ")
+}
+
+fn truncate_utf8(s: &str, max_bytes: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.len() <= max_bytes {
+        return trimmed.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…（已截断）", &trimmed[..end])
+}
+
+fn record_command_log(
+    dir: Option<&Path>,
+    args: &[&str],
+    exit_code: Option<i32>,
+    success: bool,
+    duration_ms: u64,
+    stderr: &str,
+) {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let entry = GitCommandLogEntry {
+        id: CMD_LOG_SEQ.fetch_add(1, Ordering::Relaxed),
+        timestamp,
+        cwd: dir.map(|d| d.to_string_lossy().into_owned()),
+        command: format_git_command(args),
+        exit_code,
+        success,
+        duration_ms,
+        stderr: truncate_utf8(&redact_credentials(stderr), CMD_LOG_STDERR_LIMIT),
+    };
+    if let Ok(mut buf) = cmd_log_buf().lock() {
+        if buf.len() >= CMD_LOG_CAPACITY {
+            buf.pop_front();
+        }
+        buf.push_back(entry.clone());
+    }
+    if let Ok(slot) = cmd_log_emitter().lock() {
+        if let Some(ref emit) = *slot {
+            emit(&entry);
+        }
+    }
+}
+
 /// Windows release 构建本进程是 GUI 子系统（main.rs 的 windows_subsystem），没有控制台。
 /// 此时 CreateProcess 会给每个 git.exe 新分配一个控制台窗口 —— 打开仓库时几十条命令就会
 /// 闪几十个黑框。CREATE_NO_WINDOW 让子进程无窗口运行；stdout/stderr 本来就管道化，
@@ -69,6 +222,7 @@ fn spawn_git_env(
     envs: &[(&str, &str)],
 ) -> GitResult<GitOutput> {
     use std::io::Write;
+    let started = Instant::now();
     let mut cmd = Command::new("git");
     if let Some(d) = dir {
         cmd.current_dir(d);
@@ -88,7 +242,14 @@ fn spawn_git_env(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = cmd.spawn()?;
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let msg = e.to_string();
+            record_command_log(dir, args, None, false, started.elapsed().as_millis() as u64, &msg);
+            return Err(GitError::Io(msg));
+        }
+    };
     if let Some(input) = stdin {
         child
             .stdin
@@ -97,10 +258,20 @@ fn spawn_git_env(
             .write_all(input.as_bytes())?;
     }
     let out = child.wait_with_output()?;
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let success = out.status.success();
+    record_command_log(
+        dir,
+        args,
+        out.status.code(),
+        success,
+        started.elapsed().as_millis() as u64,
+        &stderr,
+    );
     Ok(GitOutput {
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-        success: out.status.success(),
+        stderr,
+        success,
     })
 }
 
@@ -557,6 +728,17 @@ pub struct FileStat {
     pub binary: bool,
 }
 
+/// GPG / SSH 提交签名校验信息（来自 `git show --format=%G? / %GS / %GK`）。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CommitSignature {
+    /// `%G?` 单字符状态码：G(有效) / B(无效) / U(有效但未知信任) / X(签名过期) / Y(密钥过期) / R(吊销) / E(无法校验)
+    pub status: String,
+    /// `%GS` 签名者（可能为空）
+    pub signer: String,
+    /// `%GK` 密钥 ID（可能为空）
+    pub key: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CommitDetail {
     pub meta: CommitEntry,
@@ -564,6 +746,8 @@ pub struct CommitDetail {
     pub files: Vec<FileStat>,
     /// 统一 diff 原文；合并提交为 None（展示父引用）
     pub patch: Option<String>,
+    /// 提交签名校验结果；无签名（`%G?` == `N` 或空）为 None
+    pub signature: Option<CommitSignature>,
 }
 
 /// numstat 的重命名路径 → (新路径, 旧路径)。
@@ -628,23 +812,50 @@ fn parse_numstat(raw: &str) -> Vec<FileStat> {
     files
 }
 
-/// 提交详情：LOG_FORMAT 的 8 个字段 + body（body 放最后一格，用 `split_once` 切，
-/// 正文里出现分隔符也不会被切开）。
-const DETAIL_FORMAT: &str = "%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%D%x1e%x1f%b";
+/// 提交详情：LOG_FORMAT 的 8 个字段 + 签名 3 字段（%G? / %GS / %GK）+ body
+/// （body 放最后一格，用 `split_once` 切，正文里出现分隔符也不会被切开）。
+const DETAIL_FORMAT: &str =
+    "%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%D%x1f%G?%x1f%GS%x1f%GK%x1e%x1f%b";
 
-/// `show -s --format=DETAIL_FORMAT` → (元信息, body)；元信息复用 `get_log` 的解析。
-fn parse_detail_head(raw: &str) -> GitResult<(CommitEntry, String)> {
+/// `show -s --format=DETAIL_FORMAT` → (元信息, body, 签名)；元信息复用 `get_log` 的解析。
+fn parse_detail_head_with_sig(
+    raw: &str,
+) -> GitResult<(CommitEntry, String, Option<CommitSignature>)> {
     let (meta_part, rest) = raw
         .split_once('\u{1e}')
         .ok_or_else(|| GitError::CommandFailed("提交详情格式异常".into()))?;
     let meta = parse_log_output(&format!("{meta_part}\u{1e}"))
         .pop()
         .ok_or_else(|| GitError::CommandFailed("提交不存在".into()))?;
+    let fields: Vec<&str> = meta_part
+        .trim_start_matches(['\n', '\r', ' '])
+        .split('\x1f')
+        .collect();
+    let signature = if fields.len() >= 11 {
+        let status = fields[8].trim();
+        if status.is_empty() || status == "N" {
+            None
+        } else {
+            Some(CommitSignature {
+                status: status.to_string(),
+                signer: fields[9].trim().to_string(),
+                key: fields[10].trim().to_string(),
+            })
+        }
+    } else {
+        None
+    };
     let body = rest
         .strip_prefix('\u{1f}')
         .unwrap_or(rest)
         .trim()
         .to_string();
+    Ok((meta, body, signature))
+}
+
+#[cfg(test)]
+fn parse_detail_head(raw: &str) -> GitResult<(CommitEntry, String)> {
+    let (meta, body, _) = parse_detail_head_with_sig(raw)?;
     Ok((meta, body))
 }
 
@@ -737,9 +948,9 @@ pub fn get_commit_detail_opts(
     if safe.is_empty() || !safe.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(GitError::CommandFailed("非法提交哈希".into()));
     }
-    // 元信息 + 正文：一次 show 拿全（DETAIL_FORMAT 的 8 个字段 + body）
+    // 元信息 + 签名 + 正文：一次 show 拿全
     let meta_raw = repo.run(&["show", "-s", &format!("--format={DETAIL_FORMAT}"), safe])?;
-    let (meta, body) = parse_detail_head(&meta_raw)?;
+    let (meta, body, signature) = parse_detail_head_with_sig(&meta_raw)?;
     // 文件统计 + patch 合成一次输出（--raw 权威 status/原路径，numstat 给计数）。
     // 合并提交不产出 patch（保持现状语义：patch = None），因此连 --patch 都不传。
     let is_merge = meta.parents.len() > 1;
@@ -765,6 +976,7 @@ pub fn get_commit_detail_opts(
         body,
         files,
         patch,
+        signature,
     })
 }
 
@@ -1042,6 +1254,216 @@ pub fn worktree_diff_opts(
         return Err(GitError::CommandFailed(out.stderr.trim().to_string()));
     }
     Ok(out.stdout)
+}
+
+/// 二进制 / 图片文件单侧信息（变更前或变更后）。
+#[derive(Debug, Clone, Serialize)]
+pub struct BinarySide {
+    /// 文件字节大小
+    pub size: u64,
+    /// 可预览图片且未超限时为 `data:<mime>;base64,...`，其余为 None
+    pub data_url: Option<String>,
+}
+
+/// 图片与二进制文件的 Diff 数据（前后字节大小 + 图片预览 data URL）。
+#[derive(Debug, Clone, Serialize)]
+pub struct BinaryDiffInfo {
+    pub path: String,
+    pub is_image: bool,
+    pub mime: Option<String>,
+    pub old: Option<BinarySide>,
+    pub new: Option<BinarySide>,
+    /// 任一侧图片超过预览上限（8 MiB）而跳过编码时为 true
+    pub too_large: bool,
+}
+
+const MAX_IMAGE_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
+
+/// 按扩展名判定是否为可预览图片并返回 MIME 类型。
+pub(crate) fn image_mime_for_path(path: &str) -> Option<&'static str> {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())?;
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "ico" => Some("image/x-icon"),
+        "avif" => Some("image/avif"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
+/// 标准 RFC 4648 Base64 编码（无外部依赖，供图片 data URL 使用）。
+pub(crate) fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// 读取 git 子进程原始字节输出（不经 UTF-8 转换，避免破坏二进制文件）。
+fn spawn_git_bytes(dir: &Path, args: &[&str]) -> GitResult<Option<Vec<u8>>> {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(dir)
+        .arg("-c")
+        .arg("core.quotepath=off")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output()?;
+    if !out.status.success() {
+        return Ok(None);
+    }
+    Ok(Some(out.stdout))
+}
+
+/// 读取 git 对象（如 `HEAD:path`、`:path`、`<hash>^:old_path`）的体积与可选图片 data URL。
+fn read_git_blob_side(
+    repo: &GitRepo,
+    spec: &str,
+    mime: Option<&str>,
+) -> GitResult<(Option<BinarySide>, bool)> {
+    let size_bytes = match spawn_git_bytes(&repo.root, &["cat-file", "-s", spec])? {
+        Some(b) => b,
+        None => return Ok((None, false)),
+    };
+    let size = String::from_utf8_lossy(&size_bytes)
+        .trim()
+        .parse::<u64>()
+        .unwrap_or(0);
+    let Some(m) = mime else {
+        return Ok((Some(BinarySide { size, data_url: None }), false));
+    };
+    if size > MAX_IMAGE_PREVIEW_BYTES {
+        return Ok((Some(BinarySide { size, data_url: None }), true));
+    }
+    let raw = match spawn_git_bytes(&repo.root, &["cat-file", "-p", spec])? {
+        Some(b) => b,
+        None => return Ok((Some(BinarySide { size, data_url: None }), false)),
+    };
+    let data_url = format!("data:{m};base64,{}", base64_encode(&raw));
+    Ok((
+        Some(BinarySide {
+            size,
+            data_url: Some(data_url),
+        }),
+        false,
+    ))
+}
+
+/// 读取工作区磁盘文件的体积与可选图片 data URL。
+fn read_worktree_file_side(
+    repo: &GitRepo,
+    rel_path: &str,
+    mime: Option<&str>,
+) -> GitResult<(Option<BinarySide>, bool)> {
+    let full = repo.root.join(rel_path);
+    let meta = match std::fs::metadata(&full) {
+        Ok(m) if m.is_file() => m,
+        _ => return Ok((None, false)),
+    };
+    let size = meta.len();
+    let Some(m) = mime else {
+        return Ok((Some(BinarySide { size, data_url: None }), false));
+    };
+    if size > MAX_IMAGE_PREVIEW_BYTES {
+        return Ok((Some(BinarySide { size, data_url: None }), true));
+    }
+    let raw = std::fs::read(&full)?;
+    let data_url = format!("data:{m};base64,{}", base64_encode(&raw));
+    Ok((
+        Some(BinarySide {
+            size,
+            data_url: Some(data_url),
+        }),
+        false,
+    ))
+}
+
+/// 工作区二进制/图片文件 Diff（staged: HEAD vs index；unstaged: index vs worktree）。
+pub fn get_worktree_binary_diff(
+    repo: &GitRepo,
+    staged: bool,
+    path: &str,
+) -> GitResult<BinaryDiffInfo> {
+    let safe = validate_repo_path(path)?;
+    let mime = image_mime_for_path(&safe);
+    let (old, old_big) = if staged {
+        read_git_blob_side(repo, &format!("HEAD:{safe}"), mime)?
+    } else {
+        read_git_blob_side(repo, &format!(":{safe}"), mime)?
+    };
+    let (new, new_big) = if staged {
+        read_git_blob_side(repo, &format!(":{safe}"), mime)?
+    } else {
+        read_worktree_file_side(repo, &safe, mime)?
+    };
+    Ok(BinaryDiffInfo {
+        path: safe,
+        is_image: mime.is_some(),
+        mime: mime.map(str::to_string),
+        old,
+        new,
+        too_large: old_big || new_big,
+    })
+}
+
+/// 指定提交中的二进制/图片文件 Diff（`<hash>^:<old_path>` vs `<hash>:<path>`）。
+pub fn get_commit_binary_diff(
+    repo: &GitRepo,
+    hash: &str,
+    path: &str,
+    old_path: Option<&str>,
+) -> GitResult<BinaryDiffInfo> {
+    let safe_hash = hash.trim();
+    if safe_hash.is_empty() || !safe_hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(GitError::CommandFailed("非法提交哈希".into()));
+    }
+    let safe_path = validate_repo_path(path)?;
+    let safe_old = match old_path.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => validate_repo_path(p)?,
+        None => safe_path.clone(),
+    };
+    let mime = image_mime_for_path(&safe_path).or_else(|| image_mime_for_path(&safe_old));
+    let (old, old_big) = read_git_blob_side(repo, &format!("{safe_hash}^:{safe_old}"), mime)?;
+    let (new, new_big) = read_git_blob_side(repo, &format!("{safe_hash}:{safe_path}"), mime)?;
+    Ok(BinaryDiffInfo {
+        path: safe_path,
+        is_image: mime.is_some(),
+        mime: mime.map(str::to_string),
+        old,
+        new,
+        too_large: old_big || new_big,
+    })
 }
 
 /// 应用单个 patch（供 Hunk / 行级暂存、取消暂存、丢弃使用）。
@@ -1514,7 +1936,17 @@ pub fn unstage(repo: &GitRepo, paths: &[String]) -> GitResult<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub fn commit(repo: &GitRepo, message: &str, amend: bool) -> GitResult<String> {
+    commit_opts(repo, message, amend, false)
+}
+
+pub fn commit_opts(
+    repo: &GitRepo,
+    message: &str,
+    amend: bool,
+    no_verify: bool,
+) -> GitResult<String> {
     if message.trim().is_empty() {
         return Err(GitError::NothingToCommit("提交信息不能为空".into()));
     }
@@ -1526,6 +1958,9 @@ pub fn commit(repo: &GitRepo, message: &str, amend: bool) -> GitResult<String> {
     let mut args = vec!["commit", "--quiet"];
     if amend {
         args.push("--amend");
+    }
+    if no_verify {
+        args.push("--no-verify");
     }
     args.extend(["-F", "-"]);
     repo.run_with_stdin(&args, message)?;
@@ -1624,16 +2059,43 @@ pub fn switch_branch(repo: &GitRepo, name: &str) -> GitResult<()> {
 }
 
 /// 暂存全部改动（含未跟踪文件）。没有可暂存内容时报错，避免空 stash。
+#[cfg(test)]
 pub fn stash_push(repo: &GitRepo, message: Option<&str>) -> GitResult<()> {
+    stash_push_opts(repo, message, true, &[])
+}
+
+/// 暂存改动：支持控制是否含未跟踪文件（`-u`）及仅暂存指定路径列表。
+pub fn stash_push_opts(
+    repo: &GitRepo,
+    message: Option<&str>,
+    include_untracked: bool,
+    paths: &[String],
+) -> GitResult<()> {
     let st = get_status(repo)?;
     if st.staged.is_empty() && st.unstaged.is_empty() {
         return Err(GitError::NothingToCommit("没有可暂存的改动".into()));
     }
+    let mut clean_paths: Vec<String> = Vec::with_capacity(paths.len());
+    for p in paths {
+        clean_paths.push(validate_repo_path(p)?);
+    }
     let msg = message.map(str::trim).filter(|m| !m.is_empty());
-    match msg {
-        Some(m) => repo.run(&["stash", "push", "--include-untracked", "--message", m])?,
-        None => repo.run(&["stash", "push", "--include-untracked"])?,
-    };
+    let mut args: Vec<&str> = vec!["stash", "push"];
+    if include_untracked {
+        args.push("--include-untracked");
+    }
+    if let Some(m) = msg {
+        args.push("--message");
+        args.push(m);
+    }
+    if !clean_paths.is_empty() {
+        args.push("--");
+        args.extend(clean_paths.iter().map(String::as_str));
+    }
+    let out = repo.run(&args)?;
+    if out.contains("No local changes to save") {
+        return Err(GitError::NothingToCommit("没有可暂存的改动".into()));
+    }
     Ok(())
 }
 
@@ -2133,15 +2595,33 @@ fn read_operation(repo: &GitRepo) -> Option<Operation> {
     None
 }
 
+/// 合并模式：默认（允许快进）、强制保留合并提交（--no-ff）、压缩合并到暂存区（--squash）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeMode {
+    Default,
+    NoFf,
+    Squash,
+}
+
 /// 合并把 <ref>（通常为上游分支如 origin/main）到当前分支。
 /// 冲突时返回 CommandFailed（stderr 含 CONFLICT 详情），仓库进入合并中状态，
 /// 由前端列出冲突文件并提供「中止合并」出口。
+#[cfg(test)]
 pub fn merge_ref(repo: &GitRepo, ref_name: &str) -> GitResult<String> {
+    merge_ref_opts(repo, ref_name, MergeMode::Default)
+}
+
+pub fn merge_ref_opts(repo: &GitRepo, ref_name: &str, mode: MergeMode) -> GitResult<String> {
     let ref_name = ref_name.trim();
     if ref_name.is_empty() {
         return Err(GitError::CommandFailed("合并目标为空".into()));
     }
-    let out = repo.run(&["merge", "--no-edit", ref_name])?;
+    let args: Vec<&str> = match mode {
+        MergeMode::Default => vec!["merge", "--no-edit", ref_name],
+        MergeMode::NoFf => vec!["merge", "--no-ff", "--no-edit", ref_name],
+        MergeMode::Squash => vec!["merge", "--squash", ref_name],
+    };
+    let out = repo.run(&args)?;
     Ok(out.trim().to_string())
 }
 
@@ -2507,35 +2987,56 @@ pub fn fetch(repo: &GitRepo, remote: Option<&str>) -> GitResult<String> {
     }
 }
 
+#[cfg(test)]
 pub fn pull(repo: &GitRepo) -> GitResult<String> {
-    match repo.run(&["pull", "--ff-only"]) {
-        Ok(_) => Ok("拉取完成".into()),
-        Err(GitError::CommandFailed(stderr)) => {
-            if stderr.contains("Not possible to fast-forward") || stderr.contains("divergent") {
-                Err(GitError::NonFastForward(
-                    "本地与远程历史分叉，无法快进。可选择把远程分支合并进来".into(),
-                ))
-            } else {
-                Err(GitError::CommandFailed(stderr))
-            }
+    pull_opts(repo, false)
+}
+
+pub fn pull_opts(repo: &GitRepo, rebase: bool) -> GitResult<String> {
+    if rebase {
+        match repo.run(&["pull", "--rebase"]) {
+            Ok(_) => Ok("拉取并变基完成".into()),
+            Err(e) => Err(e),
         }
-        Err(e) => Err(e),
+    } else {
+        match repo.run(&["pull", "--ff-only"]) {
+            Ok(_) => Ok("拉取完成".into()),
+            Err(GitError::CommandFailed(stderr)) => {
+                if stderr.contains("Not possible to fast-forward") || stderr.contains("divergent") {
+                    Err(GitError::NonFastForward(
+                        "本地与远程历史分叉，无法快进。可选择把远程分支合并进来或变基".into(),
+                    ))
+                } else {
+                    Err(GitError::CommandFailed(stderr))
+                }
+            }
+            Err(e) => Err(e),
+        }
     }
 }
 
 /// push 被拒时的结构化映射：非快进 / 远程领先 → NonFastForward，其余原样。
 fn map_push_err(stderr: String) -> GitError {
     let s = stderr.to_lowercase();
-    if s.contains("non-fast-forward") || s.contains("rejected") || s.contains("fetch first") {
+    if s.contains("stale info") {
         GitError::NonFastForward(
-            "推送被拒：远程有本地没有的提交。请先拉取（无法快进时会引导合并）".into(),
+            "安全强推被拒（stale info）：远程分支自上次抓取后已有新提交，请先抓取核对后再决定".into(),
+        )
+    } else if s.contains("non-fast-forward") || s.contains("rejected") || s.contains("fetch first") {
+        GitError::NonFastForward(
+            "推送被拒：远程有本地没有的提交。请先拉取，或在确认覆盖历史时使用安全强推".into(),
         )
     } else {
         GitError::CommandFailed(stderr)
     }
 }
 
+#[cfg(test)]
 pub fn push(repo: &GitRepo) -> GitResult<String> {
+    push_opts(repo, false)
+}
+
+pub fn push_opts(repo: &GitRepo, force_with_lease: bool) -> GitResult<String> {
     let upstream = repo.run(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
     if upstream.is_err() {
         let branch = repo.current_branch();
@@ -2543,28 +3044,56 @@ pub fn push(repo: &GitRepo) -> GitResult<String> {
             "分支 {branch} 还没有上游分支。请建立上游关联后推送"
         )));
     }
-    repo.run(&["push"]).map_err(|e| match e {
+    let args: &[&str] = if force_with_lease {
+        &["push", "--force-with-lease"]
+    } else {
+        &["push"]
+    };
+    repo.run(args).map_err(|e| match e {
         GitError::CommandFailed(stderr) => map_push_err(stderr),
         other => other,
     })?;
-    Ok("推送完成".into())
+    Ok(if force_with_lease {
+        "安全强推完成".into()
+    } else {
+        "推送完成".into()
+    })
 }
 
 /// 推到指定远程（不建立上游）：把当前分支显式推到某个 remote 的同名分支，
 /// 用于「一个仓库挂多个远程（gitee + github）」的场景。带 refspec 避免歧义。
+#[cfg(test)]
 pub fn push_to(repo: &GitRepo, remote: &str, branch: &str) -> GitResult<String> {
+    push_to_opts(repo, remote, branch, false)
+}
+
+pub fn push_to_opts(
+    repo: &GitRepo,
+    remote: &str,
+    branch: &str,
+    force_with_lease: bool,
+) -> GitResult<String> {
     let remote = remote.trim();
     let branch = branch.trim();
     if remote.is_empty() || branch.is_empty() {
         return Err(GitError::CommandFailed("远程或分支名为空".into()));
     }
     let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
-    repo.run(&["push", "--quiet", remote, &refspec])
-        .map_err(|e| match e {
-            GitError::CommandFailed(stderr) => map_push_err(stderr),
-            other => other,
-        })?;
-    Ok(format!("已推送 {branch} 到 {remote}/{branch}"))
+    let mut args = vec!["push", "--quiet"];
+    if force_with_lease {
+        args.push("--force-with-lease");
+    }
+    args.push(remote);
+    args.push(&refspec);
+    repo.run(&args).map_err(|e| match e {
+        GitError::CommandFailed(stderr) => map_push_err(stderr),
+        other => other,
+    })?;
+    Ok(if force_with_lease {
+        format!("已安全强推 {branch} 到 {remote}/{branch}")
+    } else {
+        format!("已推送 {branch} 到 {remote}/{branch}")
+    })
 }
 
 /// 推到所有远程：逐个推送当前分支，收集成功与失败远程后一并回报
@@ -2583,7 +3112,7 @@ pub fn push_all_remotes(repo: &GitRepo, branch: &str) -> GitResult<String> {
     let mut pushed = Vec::new();
     let mut failed = Vec::new();
     for remote in remotes {
-        match push_to(repo, &remote, branch) {
+        match push_to_opts(repo, &remote, branch, false) {
             Ok(_) => pushed.push(remote),
             Err(GitError::CommandFailed(msg)) => failed.push((remote, msg)),
             Err(e) => return Err(e),
@@ -6177,6 +6706,222 @@ mod tests {
 
         remove_remote(&opened, "origin").unwrap();
         assert!(list_remotes(&opened).unwrap().is_empty());
+    }
+
+    #[test]
+    fn command_log_formats_and_redacts_credentials() {
+        assert_eq!(
+            redact_credentials("https://alice:secret@github.com/org/repo.git"),
+            "https://***@github.com/org/repo.git"
+        );
+        assert_eq!(
+            redact_credentials("http://token@example.com/a/b"),
+            "http://***@example.com/a/b"
+        );
+        assert_eq!(
+            redact_credentials("https://github.com/org/repo.git"),
+            "https://github.com/org/repo.git"
+        );
+        let formatted = format_git_command(&[
+            "clone",
+            "https://u:p@example.com/r.git",
+            "my folder",
+        ]);
+        assert_eq!(
+            formatted,
+            "git clone https://***@example.com/r.git \"my folder\""
+        );
+    }
+
+    #[test]
+    fn commit_no_verify_bypasses_rejecting_hook() {
+        let t = repo();
+        let dir = t.path();
+        commit_file(dir, "a.txt", "1\n", "init");
+        let hooks_dir = dir.join(".git").join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        let hook_path = hooks_dir.join("pre-commit");
+        fs::write(&hook_path, "#!/bin/sh\necho blocked >&2\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&hook_path).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&hook_path, perms).unwrap();
+        }
+        let opened = GitRepo::open(dir).unwrap();
+        fs::write(dir.join("a.txt"), "2\n").unwrap();
+        git(dir, &["add", "a.txt"]);
+        // 普通提交被钩子拦截
+        assert!(commit_opts(&opened, "blocked", false, false).is_err());
+        // --no-verify 成功绕过
+        let id = commit_opts(&opened, "bypassed", false, true).unwrap();
+        assert!(!id.is_empty());
+    }
+
+    #[test]
+    fn stash_push_opts_supports_untracked_toggle_and_selected_paths() {
+        let t = repo();
+        let dir = t.path();
+        commit_file(dir, "a.txt", "a1\n", "init");
+        commit_file(dir, "b.txt", "b1\n", "add b");
+        let opened = GitRepo::open(dir).unwrap();
+
+        fs::write(dir.join("a.txt"), "a2\n").unwrap();
+        fs::write(dir.join("b.txt"), "b2\n").unwrap();
+        fs::write(dir.join("u.txt"), "untracked\n").unwrap();
+
+        // 仅贮藏 a.txt，且不包含未跟踪文件
+        stash_push_opts(&opened, Some("only a"), false, &["a.txt".into()]).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "a1\n");
+        assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "b2\n");
+        assert!(dir.join("u.txt").is_file());
+
+        // 不含未跟踪文件的全量贮藏：b.txt 被贮藏，u.txt 仍保留
+        stash_push_opts(&opened, Some("tracked only"), false, &[]).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "b1\n");
+        assert!(dir.join("u.txt").is_file());
+    }
+
+    #[test]
+    fn merge_ref_opts_no_ff_and_squash() {
+        let t = repo();
+        let dir = t.path();
+        commit_file(dir, "base.txt", "0\n", "base");
+        let opened = GitRepo::open(dir).unwrap();
+        let main_branch = opened.current_branch();
+
+        // 建 feat 分支并提交，使 main 可快进到 feat
+        create_branch(&opened, "feat-noff", true, None).unwrap();
+        commit_file(dir, "f1.txt", "1\n", "feat 1");
+        switch_branch(&opened, &main_branch).unwrap();
+
+        // --no-ff 强制产生双父合并提交
+        merge_ref_opts(&opened, "feat-noff", MergeMode::NoFf).unwrap();
+        let head = git(dir, &["rev-parse", "HEAD"]);
+        let detail = get_commit_detail(&opened, &head).unwrap();
+        assert_eq!(detail.meta.parents.len(), 2);
+
+        // --squash 把改动压缩到暂存区，不自动提交
+        create_branch(&opened, "feat-sq", true, None).unwrap();
+        commit_file(dir, "sq1.txt", "1\n", "sq 1");
+        commit_file(dir, "sq2.txt", "2\n", "sq 2");
+        switch_branch(&opened, &main_branch).unwrap();
+        let head_before = git(dir, &["rev-parse", "HEAD"]);
+        merge_ref_opts(&opened, "feat-sq", MergeMode::Squash).unwrap();
+        assert_eq!(git(dir, &["rev-parse", "HEAD"]), head_before);
+        let st = get_status(&opened).unwrap();
+        assert_eq!(st.staged.len(), 2);
+    }
+
+    #[test]
+    fn push_force_with_lease_and_pull_rebase() {
+        let bare = tempfile::tempdir().unwrap();
+        git(bare.path(), &["init", "--bare", "-q"]);
+        let bare_url = bare.path().to_string_lossy().into_owned();
+
+        let t1 = repo();
+        commit_file(t1.path(), "a.txt", "1\n", "init");
+        let r1 = GitRepo::open(t1.path()).unwrap();
+        let branch = r1.current_branch();
+        add_remote(&r1, "origin", &bare_url).unwrap();
+        push_upstream(&r1, "origin", &branch).unwrap();
+
+        // amend 本地历史后：普通 push 被拒，--force-with-lease 成功
+        commit_opts(&r1, "amended init", true, false).unwrap();
+        assert!(matches!(
+            push_opts(&r1, false),
+            Err(GitError::NonFastForward(_))
+        ));
+        assert!(push_opts(&r1, true).is_ok());
+
+        // 另一份克隆推进远程后，r1 也有本地新提交 → pull --rebase 线性重放
+        git(bare.path(), &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")]);
+        let t2 = tempfile::tempdir().unwrap();
+        let cloned = clone_repo(&bare_url, t2.path()).unwrap();
+        git(&cloned, &["config", "user.name", "Tester"]);
+        git(&cloned, &["config", "user.email", "t@example.com"]);
+        commit_file(&cloned, "remote.txt", "r\n", "remote commit");
+        let r2 = GitRepo::open(&cloned).unwrap();
+        push_opts(&r2, false).unwrap();
+
+        commit_file(t1.path(), "local.txt", "l\n", "local commit");
+        pull_opts(&r1, true).unwrap();
+        assert!(t1.path().join("remote.txt").is_file());
+        assert!(t1.path().join("local.txt").is_file());
+    }
+
+    #[test]
+    fn detail_signature_parsing_handles_none_and_signed() {
+        let unsigned = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x1faaaaaaa\x1f\x1fAlice\x1fa@b.c\x1f1700000000\x1fsubj\x1fHEAD\x1fN\x1f\x1f\x1e\x1fbody";
+        let (_, _, sig) = parse_detail_head_with_sig(unsigned).unwrap();
+        assert!(sig.is_none());
+
+        let signed = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x1faaaaaaa\x1f\x1fAlice\x1fa@b.c\x1f1700000000\x1fsubj\x1fHEAD\x1fG\x1fAlice <a@b.c>\x1fDEADBEEF12345678\x1e\x1fbody";
+        let (_, body, sig) = parse_detail_head_with_sig(signed).unwrap();
+        assert_eq!(body, "body");
+        let sig = sig.expect("expected signature");
+        assert_eq!(sig.status, "G");
+        assert_eq!(sig.signer, "Alice <a@b.c>");
+        assert_eq!(sig.key, "DEADBEEF12345678");
+    }
+
+    #[test]
+    fn binary_and_image_diff_worktree_and_commit() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+
+        let t = repo();
+        let dir = t.path();
+        let png_v1: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01];
+        let png_v2: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01, 0x02, 0x03];
+        fs::write(dir.join("icon.png"), png_v1).unwrap();
+        fs::write(dir.join("data.bin"), [0u8, 1, 2, 3]).unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-m", "add assets"]);
+
+        let opened = GitRepo::open(dir).unwrap();
+        // 工作区修改 PNG 与普通二进制文件
+        fs::write(dir.join("icon.png"), png_v2).unwrap();
+        fs::write(dir.join("data.bin"), [0u8, 1, 2, 3, 4, 5, 6, 7]).unwrap();
+
+        let img = get_worktree_binary_diff(&opened, false, "icon.png").unwrap();
+        assert!(img.is_image);
+        assert_eq!(img.mime.as_deref(), Some("image/png"));
+        assert_eq!(img.old.as_ref().unwrap().size, png_v1.len() as u64);
+        assert_eq!(img.new.as_ref().unwrap().size, png_v2.len() as u64);
+        assert!(img
+            .old
+            .as_ref()
+            .unwrap()
+            .data_url
+            .as_deref()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
+        assert!(img
+            .new
+            .as_ref()
+            .unwrap()
+            .data_url
+            .as_deref()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
+
+        let bin = get_worktree_binary_diff(&opened, false, "data.bin").unwrap();
+        assert!(!bin.is_image);
+        assert!(bin.old.as_ref().unwrap().data_url.is_none());
+        assert_eq!(bin.old.as_ref().unwrap().size, 4);
+        assert_eq!(bin.new.as_ref().unwrap().size, 8);
+
+        // 提交后再查 commit 级二进制 diff
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-m", "update assets"]);
+        let head = git(dir, &["rev-parse", "HEAD"]);
+        let c_img = get_commit_binary_diff(&opened, &head, "icon.png", None).unwrap();
+        assert_eq!(c_img.old.as_ref().unwrap().size, png_v1.len() as u64);
+        assert_eq!(c_img.new.as_ref().unwrap().size, png_v2.len() as u64);
     }
 }
 

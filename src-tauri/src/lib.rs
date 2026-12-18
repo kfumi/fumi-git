@@ -6,7 +6,7 @@ mod open_target;
 mod secrets;
 mod watcher;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -17,6 +17,10 @@ pub fn run() {
             let dir = app.path().app_config_dir()?;
             let config_path = dir.join("config.json");
             let cfg = config::load(&config_path);
+            let log_handle = app.handle().clone();
+            git::set_command_log_emitter(move |entry| {
+                let _ = log_handle.emit("git-command-log", entry);
+            });
             app.manage(commands::AppState {
                 config_path,
                 config: std::sync::Mutex::new(cfg),
@@ -125,6 +129,10 @@ pub fn run() {
             commands::generate_commit_message,
             commands::cancel_ai_generation,
             commands::suggest_conflict_resolutions,
+            commands::get_command_logs,
+            commands::clear_command_logs,
+            commands::get_worktree_binary_diff,
+            commands::get_commit_binary_diff,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
