@@ -1256,6 +1256,55 @@ pub async fn get_commit_binary_diff(
     .await
 }
 
+#[tauri::command]
+pub async fn get_repo_identity_config(
+    state: State<'_, AppState>,
+) -> Result<git::RepoIdentityConfig, GitError> {
+    offload(state, |repo| Ok(git::get_repo_identity_config(repo))).await
+}
+
+#[tauri::command]
+pub async fn set_repo_identity(
+    state: State<'_, AppState>,
+    name: Option<String>,
+    email: Option<String>,
+) -> Result<git::RepoIdentityConfig, GitError> {
+    offload_write(state, move |repo| {
+        git::set_repo_identity(repo, name.as_deref(), email.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn read_gitignore(
+    state: State<'_, AppState>,
+) -> Result<git::GitignoreContent, GitError> {
+    offload(state, git::read_gitignore).await
+}
+
+#[tauri::command]
+pub async fn write_gitignore(
+    state: State<'_, AppState>,
+    content: String,
+) -> Result<(), GitError> {
+    offload_write(state, move |repo| git::write_gitignore(repo, &content)).await
+}
+
+#[tauri::command]
+pub async fn list_repo_hooks(
+    state: State<'_, AppState>,
+) -> Result<git::RepoHooksInfo, GitError> {
+    offload(state, git::list_repo_hooks).await
+}
+
+#[tauri::command]
+pub async fn read_hook_preview(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<String, GitError> {
+    offload(state, move |repo| git::read_hook_preview(repo, &name)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

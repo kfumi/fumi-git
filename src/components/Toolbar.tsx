@@ -80,8 +80,8 @@ export function Toolbar() {
   const { mode, setMode } = useTheme();
   const [busy, setBusy] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  // 搜索模式：当前页前端过滤 / 全量信息 (--grep) / 代码内容 (-S pickaxe) / 哈希直达
-  type SearchMode = "local" | "grep" | "pickaxe" | "hash";
+  // 搜索模式：当前页前端过滤 / 全量信息 (--grep) / 代码增删 (-S) / 代码正则 (-G) / 哈希直达
+  type SearchMode = "local" | "grep" | "pickaxe" | "pickaxe-regex" | "hash";
   const [searchMode, setSearchMode] = useState<SearchMode>("local");
   const [searchDraft, setSearchDraft] = useState("");
   const [searchModeMenu, setSearchModeMenu] = useState<{ x: number; y: number } | null>(null);
@@ -457,16 +457,21 @@ export function Toolbar() {
         const modeLabel: Record<SearchMode, string> = {
           local: "当前页",
           grep: "全量信息",
-          pickaxe: "代码内容",
+          pickaxe: "代码增删",
+          "pickaxe-regex": "代码正则",
           hash: "哈希",
         };
         const modePlaceholder: Record<SearchMode, string> = {
           local: "搜索提交信息 / 作者…",
           grep: "全量搜索提交信息，回车确认…",
           pickaxe: "搜索增删代码片段 (-S)，回车…",
+          "pickaxe-regex": "正则搜索改动行 (-G)，回车…",
           hash: "输入提交哈希，回车直达…",
         };
-        const serverActive = Boolean(logFilter.grep) || Boolean(logFilter.pickaxe);
+        const serverActive =
+          Boolean(logFilter.grep) ||
+          Boolean(logFilter.pickaxe) ||
+          Boolean(logFilter.pickaxe_regex);
         const inputVal = searchMode === "local" ? filter : searchDraft;
         const runServerSearch = () => {
           const q = searchDraft.trim();
@@ -476,9 +481,11 @@ export function Toolbar() {
           }
           setMainTab("history");
           if (searchMode === "grep") {
-            void setLogFilter({ grep: q || null, pickaxe: null });
+            void setLogFilter({ grep: q || null, pickaxe: null, pickaxe_regex: null });
           } else if (searchMode === "pickaxe") {
-            void setLogFilter({ pickaxe: q || null, grep: null });
+            void setLogFilter({ pickaxe: q || null, pickaxe_regex: null, grep: null });
+          } else if (searchMode === "pickaxe-regex") {
+            void setLogFilter({ pickaxe_regex: q || null, pickaxe: null, grep: null });
           }
         };
         const clearSearch = () => {
@@ -486,15 +493,15 @@ export function Toolbar() {
             setFilter("");
           } else {
             setSearchDraft("");
-            if (logFilter.grep || logFilter.pickaxe) {
-              void setLogFilter({ grep: null, pickaxe: null });
+            if (logFilter.grep || logFilter.pickaxe || logFilter.pickaxe_regex) {
+              void setLogFilter({ grep: null, pickaxe: null, pickaxe_regex: null });
             }
           }
         };
         const selectMode = (m: SearchMode) => {
           setSearchMode(m);
-          if (m === "local" && (logFilter.grep || logFilter.pickaxe)) {
-            void setLogFilter({ grep: null, pickaxe: null });
+          if (m === "local" && (logFilter.grep || logFilter.pickaxe || logFilter.pickaxe_regex)) {
+            void setLogFilter({ grep: null, pickaxe: null, pickaxe_regex: null });
           }
         };
         return (
@@ -562,10 +569,16 @@ export function Toolbar() {
                     onSelect: () => selectMode("grep"),
                   },
                   {
-                    label: "代码变更内容",
+                    label: "代码增删内容",
                     hint: "-S pickaxe",
                     checked: searchMode === "pickaxe",
                     onSelect: () => selectMode("pickaxe"),
+                  },
+                  {
+                    label: "代码正则变更",
+                    hint: "-G regex",
+                    checked: searchMode === "pickaxe-regex",
+                    onSelect: () => selectMode("pickaxe-regex"),
                   },
                   {
                     label: "提交哈希直达",

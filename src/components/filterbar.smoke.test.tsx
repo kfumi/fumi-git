@@ -13,13 +13,14 @@ vi.mock("../lib/ipc", () => ({
 }));
 
 describe("筛选栏渲染冒烟（SSR 初始态）", () => {
-  it("三块下拉按钮渲染默认值；无筛选时不出现「清除筛选」", () => {
+  it("四块下拉按钮渲染默认值；无筛选时不出现「清除筛选」", () => {
     const html = renderToStaticMarkup(<FilterBar />);
     expect(html).toContain("分支：所有分支");
     expect(html).toContain("提交者：全部");
     expect(html).toContain("日期：全部时间");
+    expect(html).toContain("路径：全部路径");
     expect(html).not.toContain("清除筛选");
-    expect(html.match(/aria-haspopup="menu"/g)).toHaveLength(3);
+    expect(html.match(/aria-haspopup="menu"/g)).toHaveLength(4);
   });
 });
 

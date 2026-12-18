@@ -30,6 +30,10 @@ export interface LogFilter {
   grep?: string | null;
   /** 代码变更内容搜索（Pickaxe：下推 git log -S）；null/undefined = 不限 */
   pickaxe?: string | null;
+  /** 代码变更正则搜索（Pickaxe：下推 git log -G）；null/undefined = 不限 */
+  pickaxe_regex?: string | null;
+  /** 按文件或目录路径过滤（下推 git log ... -- <path>）；null/undefined = 不限 */
+  path?: string | null;
 }
 
 /** 单文件演进历史条目（git log --follow -- <path>） */
@@ -330,4 +334,38 @@ export interface BinaryDiffInfo {
   old: BinarySide | null;
   new: BinarySide | null;
   too_large: boolean;
+}
+
+/** 当前仓库的提交身份配置（含局部 / 全局 / 最终生效值） */
+export interface RepoIdentityConfig {
+  effective_name: string | null;
+  effective_email: string | null;
+  local_name: string | null;
+  local_email: string | null;
+  global_name: string | null;
+  global_email: string | null;
+}
+
+/** 仓库根目录 .gitignore 内容 */
+export interface GitignoreContent {
+  path: string;
+  exists: boolean;
+  content: string;
+}
+
+/** 单个 Git Hook 脚本条目 */
+export interface HookEntry {
+  name: string;
+  path: string;
+  enabled: boolean;
+  is_sample: boolean;
+  size: number;
+}
+
+/** 当前仓库生效的 Git Hooks 目录与脚本列表 */
+export interface RepoHooksInfo {
+  hooks_dir: string;
+  configured_path: string | null;
+  dir_exists: boolean;
+  hooks: HookEntry[];
 }

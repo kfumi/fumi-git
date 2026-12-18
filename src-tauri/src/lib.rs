@@ -133,6 +133,12 @@ pub fn run() {
             commands::clear_command_logs,
             commands::get_worktree_binary_diff,
             commands::get_commit_binary_diff,
+            commands::get_repo_identity_config,
+            commands::set_repo_identity,
+            commands::read_gitignore,
+            commands::write_gitignore,
+            commands::list_repo_hooks,
+            commands::read_hook_preview,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -140,14 +140,21 @@ describe("filterButtonLabels：按钮显示值", () => {
       branch: "所有分支",
       author: "全部",
       date: "全部时间",
+      path: "全部路径",
     });
   });
 
-  it("有筛选时回显分支名 / 「只看我的」/ 档位文案，自定义值原样显示", () => {
-    expect(filterButtonLabels({ branch: "feat", author: "lin@x.dev", since: "month" }, id)).toEqual({
+  it("有筛选时回显分支名 / 「只看我的」/ 档位文案 / 路径缩略，自定义值原样显示", () => {
+    expect(
+      filterButtonLabels(
+        { branch: "feat", author: "lin@x.dev", since: "month", path: "src/components/Toolbar.tsx" },
+        id,
+      ),
+    ).toEqual({
       branch: "feat",
       author: "只看我的",
       date: "最近一月",
+      path: "…/components/Toolbar.tsx",
     });
     expect(filterButtonLabels({ branch: null, author: "kevin", since: null }, id).author).toBe("kevin");
     // 身份缺失时不会误判成「只看我的」
@@ -164,6 +171,8 @@ describe("logFilterActive / authorPattern / authorStatsOf", () => {
     expect(logFilterActive({ ...NONE, branch: "main" })).toBe(true);
     expect(logFilterActive({ ...NONE, author: "kevin" })).toBe(true);
     expect(logFilterActive({ ...NONE, since: "week" })).toBe(true);
+    expect(logFilterActive({ ...NONE, pickaxe_regex: "foo.*bar" })).toBe(true);
+    expect(logFilterActive({ ...NONE, path: "src/ui" })).toBe(true);
   });
 
   it("authorPattern：邮箱优先、退化到姓名、都未配置则 null", () => {

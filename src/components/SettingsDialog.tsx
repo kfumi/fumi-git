@@ -4,9 +4,13 @@ import { useEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
+  ChevronRight,
   Columns2,
   Copy,
   Cpu,
+  FileCode2,
+  FolderGit2,
+  FolderOpen,
   GitBranch,
   Info,
   Keyboard,
@@ -17,6 +21,7 @@ import {
   Moon,
   Palette,
   Plus,
+  RefreshCw,
   RotateCcw,
   Rows2,
   ShieldCheck,
@@ -25,6 +30,7 @@ import {
   Sun,
   Terminal,
   User,
+  Webhook,
   X,
 } from "lucide-react";
 import { useTheme, THEME_LABELS, ACCENT_OPTIONS } from "../theme";
@@ -37,23 +43,28 @@ import {
 } from "../appearance";
 import { aiErrorText, useAi } from "../stores/ai";
 import { useRepo } from "../stores/repo";
+import { asGitError, ipc } from "../lib/ipc";
 import { normalizeOpenTarget, OPEN_TARGET_OPTIONS } from "../lib/openTargets";
 import type {
   AiConfig,
   AiConfigView,
   AiLanguage,
   AiProvider,
+  GitignoreContent,
   OpenTarget,
+  RepoHooksInfo,
+  RepoIdentityConfig,
   ThemeMode,
 } from "../lib/types";
 import logo from "../assets/logo.png";
 
-type SettingsTab = "general" | "appearance" | "ai" | "about";
+type SettingsTab = "general" | "repo" | "appearance" | "ai" | "about";
 
 const APP_VERSION = "0.1.0";
 
 const TABS: Array<{ id: SettingsTab; label: string; desc: string; icon: typeof Palette }> = [
   { id: "general", label: "常规", desc: "代码对比偏好、外部打开程序与提交身份", icon: SlidersHorizontal },
+  { id: "repo", label: "仓库", desc: "当前仓库提交身份、.gitignore 编辑与 Git Hooks 状态", icon: FolderGit2 },
   { id: "appearance", label: "外观", desc: "主题模式、字体栈与界面缩放比例", icon: Palette },
   { id: "ai", label: "AI 助手", desc: "提交信息生成与合并冲突取舍建议", icon: Sparkles },
   { id: "about", label: "关于", desc: "版本信息、架构特性与常用快捷键", icon: Info },
@@ -145,7 +156,8 @@ export function SettingsDialog() {
           </header>
 
           <div className="min-h-0 flex-1 overflow-y-auto px-7 py-6">
-            {tab === "general" && <GeneralTab />}
+            {tab === "general" && <GeneralTab onOpenRepoTab={() => setTab("repo")} />}
+            {tab === "repo" && <RepoTab />}
             {tab === "appearance" && <AppearanceTab />}
             {tab === "ai" && <AiTab />}
             {tab === "about" && <AboutTab />}
@@ -263,7 +275,7 @@ function Toggle({
 
 /* ── Tab 1: 常规 ──────────────────────────────────────────────────────────── */
 
-function GeneralTab() {
+function GeneralTab({ onOpenRepoTab }: { onOpenRepoTab: () => void }) {
   const configured = useRepo((s) => s.config?.default_open_target);
   const setDefaultOpenTarget = useRepo((s) => s.setDefaultOpenTarget);
   const diffMode = useRepo((s) => s.diffMode);
@@ -377,12 +389,485 @@ function GeneralTab() {
                 {identity?.email || "未配置 user.email"}
               </div>
             </div>
-            <span className="shrink-0 rounded-md bg-panel2 px-2 py-0.5 font-mono text-[0.625rem] text-faint">
-              git config
-            </span>
+            <button
+              type="button"
+              onClick={onOpenRepoTab}
+              className="btn-ghost h-7 shrink-0 border border-brd bg-bg/70 px-2.5 text-[0.6875rem] hover:bg-panel2"
+            >
+              编辑配置
+            </button>
           </div>
         </GroupCard>
       )}
+    </div>
+  );
+}
+
+/* ── Tab 1.5: 仓库配置与 Hooks 可视化 ─────────────────────────────────────── */
+
+const COMMON_GITIGNORE_PATTERNS = [
+  "node_modules/",
+  ".env",
+  ".env.local",
+  "dist/",
+  "build/",
+  "target/",
+  ".DS_Store",
+];
+
+function RepoTab() {
+  const meta = useRepo((s) => s.meta);
+  const refreshRepo = useRepo((s) => s.refresh);
+  const pushToast = useRepo((s) => s.pushToast);
+
+  // 1) 提交身份
+  const [idCfg, setIdCfg] = useState<RepoIdentityConfig | null>(null);
+  const [nameDraft, setNameDraft] = useState("");
+  const [emailDraft, setEmailDraft] = useState("");
+  const [idSaving, setIdSaving] = useState(false);
+  const [idSaved, setIdSaved] = useState(false);
+
+  // 2) .gitignore
+  const [ignoreInfo, setIgnoreInfo] = useState<GitignoreContent | null>(null);
+  const [ignoreDraft, setIgnoreDraft] = useState("");
+  const [ignoreSaving, setIgnoreSaving] = useState(false);
+  const [ignoreSaved, setIgnoreSaved] = useState(false);
+
+  // 3) Hooks
+  const [hooksInfo, setHooksInfo] = useState<RepoHooksInfo | null>(null);
+  const [hooksLoading, setHooksLoading] = useState(false);
+  const [showSamples, setShowSamples] = useState(false);
+  const [previewHook, setPreviewHook] = useState<string | null>(null);
+  const [previewContent, setPreviewContent] = useState<string>("");
+  const [previewLoading, setPreviewLoading] = useState(false);
+
+  const [error, setError] = useState<string | null>(null);
+
+  const loadAll = async () => {
+    if (!meta) return;
+    setError(null);
+    setHooksLoading(true);
+    try {
+      const [idRes, giRes, hooksRes] = await Promise.all([
+        ipc.getRepoIdentityConfig(),
+        ipc.readGitignore(),
+        ipc.listRepoHooks(),
+      ]);
+      setIdCfg(idRes);
+      setNameDraft(idRes.local_name ?? "");
+      setEmailDraft(idRes.local_email ?? "");
+      setIgnoreInfo(giRes);
+      setIgnoreDraft(giRes.content);
+      setHooksInfo(hooksRes);
+    } catch (e) {
+      setError((await asGitError(e)).message);
+    } finally {
+      setHooksLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    setPreviewHook(null);
+    setPreviewContent("");
+    setIdSaved(false);
+    setIgnoreSaved(false);
+    void loadAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meta?.path]);
+
+  if (!meta) {
+    return (
+      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-brd bg-panel2/25 px-6 py-14 text-center">
+        <FolderGit2 size={28} className="mb-3 text-faint" aria-hidden />
+        <div className="text-xs font-medium text-ink">尚未打开仓库</div>
+        <p className="mt-1 text-[0.6875rem] text-faint">
+          打开任意 Git 仓库后，可在此切换该仓库的提交身份、编辑 .gitignore 并查看生效中的 Hooks。
+        </p>
+      </div>
+    );
+  }
+
+  const saveIdentity = async (clearLocal = false) => {
+    setIdSaving(true);
+    setError(null);
+    setIdSaved(false);
+    try {
+      const next = await ipc.setRepoIdentity(
+        clearLocal ? null : nameDraft.trim() || null,
+        clearLocal ? null : emailDraft.trim() || null,
+      );
+      setIdCfg(next);
+      setNameDraft(next.local_name ?? "");
+      setEmailDraft(next.local_email ?? "");
+      useRepo.setState({
+        identity: { name: next.effective_name, email: next.effective_email },
+      });
+      setIdSaved(true);
+    } catch (e) {
+      setError((await asGitError(e)).message);
+    } finally {
+      setIdSaving(false);
+    }
+  };
+
+  const saveGitignore = async () => {
+    setIgnoreSaving(true);
+    setError(null);
+    setIgnoreSaved(false);
+    try {
+      await ipc.writeGitignore(ignoreDraft);
+      const reloaded = await ipc.readGitignore();
+      setIgnoreInfo(reloaded);
+      setIgnoreDraft(reloaded.content);
+      setIgnoreSaved(true);
+      void refreshRepo();
+    } catch (e) {
+      setError((await asGitError(e)).message);
+    } finally {
+      setIgnoreSaving(false);
+    }
+  };
+
+  const appendIgnorePattern = (pattern: string) => {
+    const lines = ignoreDraft.split(/\r?\n/).map((l) => l.trim());
+    if (lines.includes(pattern)) return;
+    const sep = ignoreDraft.length > 0 && !ignoreDraft.endsWith("\n") ? "\n" : "";
+    setIgnoreDraft(`${ignoreDraft}${sep}${pattern}\n`);
+    setIgnoreSaved(false);
+  };
+
+  const toggleHookPreview = async (name: string) => {
+    if (previewHook === name) {
+      setPreviewHook(null);
+      return;
+    }
+    setPreviewHook(name);
+    setPreviewLoading(true);
+    setPreviewContent("");
+    try {
+      const text = await ipc.readHookPreview(name);
+      setPreviewContent(text);
+    } catch (e) {
+      setPreviewContent(`读取失败：${(await asGitError(e)).message}`);
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const openHooksDir = async () => {
+    if (!hooksInfo?.dir_exists) return;
+    try {
+      await ipc.openPathWith(hooksInfo.hooks_dir, "file_explorer");
+    } catch (e) {
+      pushToast("err", (await asGitError(e)).message);
+    }
+  };
+
+  const hasLocalIdentity = Boolean(idCfg?.local_name || idCfg?.local_email);
+  const ignoreDirty = ignoreInfo !== null && ignoreDraft !== ignoreInfo.content;
+  const activeHooks = hooksInfo?.hooks.filter((h) => !h.is_sample) ?? [];
+  const sampleHooks = hooksInfo?.hooks.filter((h) => h.is_sample) ?? [];
+
+  return (
+    <div>
+      {error && (
+        <div className="mb-5 rounded-xl border border-bad/25 bg-bad-soft px-3.5 py-2.5 text-xs text-bad">
+          {error}
+        </div>
+      )}
+
+      {/* 1. 当前仓库提交身份 */}
+      <GroupCard title={`提交身份（${meta.name}）`}>
+        <div className="flex items-center justify-between gap-3 bg-bg/40 px-4 py-2.5 text-xs">
+          <div className="min-w-0">
+            <span className="text-faint">当前生效：</span>
+            <span className="font-medium text-ink">
+              {idCfg?.effective_name || "未配置姓名"}
+            </span>
+            <span className="mx-1.5 text-faint">·</span>
+            <span className="font-mono text-[0.6875rem] text-dim">
+              {idCfg?.effective_email || "未配置邮箱"}
+            </span>
+          </div>
+          <span
+            className={
+              "shrink-0 rounded-md px-2 py-0.5 font-mono text-[0.625rem] " +
+              (hasLocalIdentity
+                ? "bg-accent-soft text-accent-ink"
+                : "bg-panel2 text-faint")
+            }
+          >
+            {hasLocalIdentity ? "局部覆盖" : "继承全局"}
+          </span>
+        </div>
+        <div className="space-y-3 p-4">
+          <FormGridRow label="user.name">
+            <input
+              value={nameDraft}
+              onChange={(e) => {
+                setNameDraft(e.target.value);
+                setIdSaved(false);
+              }}
+              placeholder={
+                idCfg?.global_name ? `留空继承全局：${idCfg.global_name}` : "输入本仓库提交者姓名"
+              }
+              spellCheck={false}
+              className={fieldInputCls}
+              aria-label="当前仓库 user.name"
+            />
+          </FormGridRow>
+          <FormGridRow label="user.email">
+            <input
+              value={emailDraft}
+              onChange={(e) => {
+                setEmailDraft(e.target.value);
+                setIdSaved(false);
+              }}
+              placeholder={
+                idCfg?.global_email
+                  ? `留空继承全局：${idCfg.global_email}`
+                  : "输入本仓库提交者邮箱"
+              }
+              spellCheck={false}
+              className={fieldInputCls}
+              aria-label="当前仓库 user.email"
+            />
+          </FormGridRow>
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              disabled={idSaving}
+              onClick={() => void saveIdentity(false)}
+              className="btn-primary h-7 px-3 text-xs"
+            >
+              {idSaving && <LoaderCircle size={11} className="animate-spin" aria-hidden />}
+              保存到本仓库
+            </button>
+            {hasLocalIdentity && (
+              <button
+                type="button"
+                disabled={idSaving}
+                onClick={() => void saveIdentity(true)}
+                className="btn-ghost h-7 border border-brd bg-bg/60 px-2.5 text-xs hover:bg-panel2"
+              >
+                清除局部配置（回退全局）
+              </button>
+            )}
+            {idSaved && <span className="ml-auto text-xs text-ok">已更新</span>}
+          </div>
+        </div>
+      </GroupCard>
+
+      {/* 2. .gitignore 快捷编辑 */}
+      <GroupCard title=".gitignore 快捷编辑">
+        <div className="p-4">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5 text-[0.6875rem] text-faint">
+              <FileCode2 size={12} className="shrink-0" aria-hidden />
+              <span className="truncate font-mono" title={ignoreInfo?.path}>
+                {ignoreInfo?.path ?? ".gitignore"}
+              </span>
+              {ignoreInfo && !ignoreInfo.exists && (
+                <span className="shrink-0 rounded bg-panel2 px-1.5 py-0.5 text-[0.625rem] text-warn">
+                  尚未创建
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {COMMON_GITIGNORE_PATTERNS.map((pat) => (
+                <button
+                  key={pat}
+                  type="button"
+                  onClick={() => appendIgnorePattern(pat)}
+                  title={`追加 ${pat}`}
+                  className="rounded-md border border-brd-soft bg-bg/70 px-1.5 py-0.5 font-mono text-[0.625rem] text-dim transition-colors hover:border-brd hover:bg-panel2 hover:text-ink"
+                >
+                  + {pat}
+                </button>
+              ))}
+            </div>
+          </div>
+          <textarea
+            value={ignoreDraft}
+            onChange={(e) => {
+              setIgnoreDraft(e.target.value);
+              setIgnoreSaved(false);
+            }}
+            rows={7}
+            spellCheck={false}
+            placeholder="# 每行一条忽略规则，例如：&#10;node_modules/&#10;.env"
+            aria-label=".gitignore 内容"
+            className="w-full resize-y rounded-lg border border-brd bg-bg/85 p-3 font-mono text-xs leading-relaxed text-ink outline-none transition-colors placeholder:text-faint hover:border-brd-strong focus:border-accent/70"
+          />
+          <div className="mt-2.5 flex items-center gap-2">
+            <button
+              type="button"
+              disabled={ignoreSaving || !ignoreDirty}
+              onClick={() => void saveGitignore()}
+              className="btn-primary h-7 px-3 text-xs disabled:opacity-45"
+            >
+              {ignoreSaving && <LoaderCircle size={11} className="animate-spin" aria-hidden />}
+              保存 .gitignore
+            </button>
+            {ignoreDirty && (
+              <button
+                type="button"
+                disabled={ignoreSaving}
+                onClick={() => setIgnoreDraft(ignoreInfo?.content ?? "")}
+                className="btn-ghost h-7 px-2.5 text-xs"
+              >
+                还原修改
+              </button>
+            )}
+            {ignoreSaved && <span className="ml-auto text-xs text-ok">已保存并刷新工作区</span>}
+          </div>
+        </div>
+      </GroupCard>
+
+      {/* 3. Git Hooks 可视化（只读） */}
+      <GroupCard title="Git Hooks（只读）">
+        <div className="flex items-center justify-between gap-3 bg-bg/40 px-4 py-2.5">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Webhook size={12} className="shrink-0 text-dim" aria-hidden />
+              <span
+                className="truncate font-mono text-[0.6875rem] text-ink select-text"
+                title={hooksInfo?.hooks_dir}
+              >
+                {hooksInfo?.hooks_dir ?? "加载中…"}
+              </span>
+            </div>
+            <div className="mt-0.5 text-[0.65625rem] text-faint">
+              {hooksInfo?.configured_path
+                ? `来源：core.hooksPath = ${hooksInfo.configured_path}`
+                : "来源：默认 .git/hooks 目录"}
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {hooksInfo?.dir_exists && (
+              <button
+                type="button"
+                onClick={() => void openHooksDir()}
+                className="btn-ghost h-7 border border-brd bg-bg/70 px-2.5 text-[0.6875rem] hover:bg-panel2"
+                title="在文件管理器中打开 Hooks 目录"
+              >
+                <FolderOpen size={12} aria-hidden />
+                打开目录
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadAll()}
+              disabled={hooksLoading}
+              className="btn-ghost icon-btn"
+              title="重新扫描 Hooks"
+              aria-label="重新扫描 Hooks"
+            >
+              <RefreshCw
+                size={12}
+                className={hooksLoading ? "animate-spin" : ""}
+                aria-hidden
+              />
+            </button>
+          </div>
+        </div>
+
+        <div className="p-3">
+          {!hooksInfo?.dir_exists ? (
+            <div className="px-2 py-3 text-xs text-faint">
+              Hooks 目录不存在（当前仓库没有生效的 Git Hook 脚本）。
+            </div>
+          ) : activeHooks.length === 0 ? (
+            <div className="px-2 py-2.5 text-xs text-faint">
+              当前无已启用的 Hook 脚本。
+            </div>
+          ) : (
+            <div className="space-y-1">
+              {activeHooks.map((h) => {
+                const expanded = previewHook === h.name;
+                return (
+                  <div key={h.name} className="rounded-lg border border-brd-soft bg-bg/50">
+                    <button
+                      type="button"
+                      onClick={() => void toggleHookPreview(h.name)}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-hover"
+                    >
+                      {expanded ? (
+                        <ChevronDown size={12} className="shrink-0 text-faint" aria-hidden />
+                      ) : (
+                        <ChevronRight size={12} className="shrink-0 text-faint" aria-hidden />
+                      )}
+                      <span
+                        className={
+                          "h-1.5 w-1.5 shrink-0 rounded-full " +
+                          (h.enabled ? "bg-ok" : "bg-warn")
+                        }
+                        aria-hidden
+                      />
+                      <span className="min-w-0 flex-1 truncate font-mono font-medium text-ink">
+                        {h.name}
+                      </span>
+                      <span
+                        className={
+                          "shrink-0 rounded px-1.5 py-0.5 text-[0.625rem] " +
+                          (h.enabled
+                            ? "bg-ok-soft text-ok"
+                            : "bg-warn-soft text-warn")
+                        }
+                      >
+                        {h.enabled ? "已启用" : "无执行权限"}
+                      </span>
+                      <span className="tnum shrink-0 font-mono text-[0.625rem] text-faint">
+                        {h.size} B
+                      </span>
+                    </button>
+                    {expanded && (
+                      <div className="border-t border-brd-soft bg-bg/90 p-3">
+                        {previewLoading ? (
+                          <div className="text-[0.6875rem] text-faint">读取脚本内容…</div>
+                        ) : (
+                          <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all font-mono text-[0.6875rem] leading-relaxed text-dim select-text">
+                            {previewContent || "（空文件）"}
+                          </pre>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {sampleHooks.length > 0 && (
+            <div className="mt-2.5 border-t border-brd-soft pt-2.5">
+              <button
+                type="button"
+                onClick={() => setShowSamples((v) => !v)}
+                className="flex items-center gap-1.5 px-1 text-[0.6875rem] text-faint transition-colors hover:text-ink"
+              >
+                {showSamples ? (
+                  <ChevronDown size={11} aria-hidden />
+                ) : (
+                  <ChevronRight size={11} aria-hidden />
+                )}
+                {showSamples ? "收起" : "查看"} {sampleHooks.length} 个未启用的示例钩子（.sample）
+              </button>
+              {showSamples && (
+                <div className="mt-2 flex flex-wrap gap-1.5 px-1">
+                  {sampleHooks.map((h) => (
+                    <span
+                      key={h.name}
+                      className="rounded-md border border-brd-soft bg-bg/50 px-2 py-0.5 font-mono text-[0.625rem] text-faint"
+                    >
+                      {h.name}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </GroupCard>
     </div>
   );
 }
@@ -859,6 +1344,7 @@ const FEATURES = [
 
 const SHORTCUTS: Array<{ keys: string[]; label: string }> = [
   { keys: ["Ctrl", "K"], label: "打开快速命令面板" },
+  { keys: ["Ctrl", "`"], label: "展开或收起 Git 命令日志" },
   { keys: ["Ctrl", "↵"], label: "在改动区提交暂存内容" },
   { keys: ["↑", "↓"], label: "在历史图谱中上下切换提交（也支持 J / K）" },
   { keys: ["Ctrl", "+ / - / 0"], label: "放大、缩小或还原界面缩放比例" },

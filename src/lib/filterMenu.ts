@@ -13,8 +13,8 @@ export interface AuthorStat {
   count: number;
 }
 
-/** 三块下拉的身份（与参考截图一一对应） */
-export type FilterMenuKey = "branch" | "author" | "date";
+/** 四块下拉的身份：分支 / 提交者 / 日期 / 路径 */
+export type FilterMenuKey = "branch" | "author" | "date" | "path";
 
 /** 时间档位：value 即后端 since 白名单，label 照参考截图 */
 export const SINCE_ITEMS: { value: NonNullable<LogFilter["since"]>; label: string }[] = [
@@ -30,7 +30,9 @@ export function logFilterActive(f: LogFilter): boolean {
     f.author !== null ||
     f.since !== null ||
     Boolean(f.grep) ||
-    Boolean(f.pickaxe)
+    Boolean(f.pickaxe) ||
+    Boolean(f.pickaxe_regex) ||
+    Boolean(f.path)
   );
 }
 
@@ -56,17 +58,26 @@ export function authorStatsOf(commits: CommitEntry[], top = 6): AuthorStat[] {
     .slice(0, top);
 }
 
-/** 三块筛选按钮的显示值（截图里的「提交者：全部」形态） */
+/** 缩略长路径用于按钮展示（保留末尾两段，完整路径放 title） */
+export function shortFilterPath(p: string): string {
+  const norm = p.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  const parts = norm.split("/").filter(Boolean);
+  if (parts.length <= 2) return norm;
+  return `…/${parts.slice(-2).join("/")}`;
+}
+
+/** 四块筛选按钮的显示值（分支 / 提交者 / 日期 / 路径） */
 export function filterButtonLabels(
   f: LogFilter,
   identity: UserIdentity | null,
-): { branch: string; author: string; date: string } {
+): { branch: string; author: string; date: string; path: string } {
   const mine = authorPattern(identity);
   return {
     branch: f.branch ?? "所有分支",
     // 「只看我的」按当前值回显：邮箱/姓名可能与手输值相同，此处按同值判定
     author: f.author === null ? "全部" : mine !== null && f.author === mine ? "只看我的" : f.author,
     date: SINCE_ITEMS.find((s) => s.value === f.since)?.label ?? "全部时间",
+    path: f.path ? shortFilterPath(f.path) : "全部路径",
   };
 }
 
@@ -77,6 +88,8 @@ export interface FilterMenuContext {
   branches: string[];
   identity: UserIdentity | null;
   authorStats: AuthorStat[];
+  /** 快捷候选路径（来自工作区或当前提交的目录/文件） */
+  recentPaths?: string[];
 }
 
 /** 选中某一项筛选：组件把它接到 store 的 setLogFilter（重取第一页） */
@@ -115,6 +128,34 @@ export function filterMenuItems(
         }),
       ),
     ];
+  }
+  if (key === "path") {
+    const activePath = f.path ?? null;
+    const recent = ctx.recentPaths ?? [];
+    const items: MenuItem[] = [
+      { kind: "header", label: "路径 / 目录" },
+      { label: "全部路径", checked: activePath === null, onSelect: () => pick({ path: null }) },
+    ];
+    if (activePath && !recent.includes(activePath)) {
+      items.push({
+        label: shortFilterPath(activePath),
+        title: activePath,
+        checked: true,
+        onSelect: () => pick({ path: activePath }),
+      });
+    }
+    if (recent.length > 0) {
+      items.push({ kind: "separator" }, { kind: "header", label: "快捷路径" });
+      for (const p of recent) {
+        items.push({
+          label: shortFilterPath(p),
+          title: p,
+          checked: activePath === p,
+          onSelect: () => pick({ path: p }),
+        });
+      }
+    }
+    return items;
   }
   const mine = authorPattern(ctx.identity);
   const items: MenuItem[] = [

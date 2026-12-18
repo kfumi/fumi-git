@@ -9,7 +9,7 @@
 //   03 远程分支检出/推送/抓取/删除远程分支 · 04 上游管理与推送抓取 · 05 新建标签
 //   06 检出该修订（分离 HEAD）· 07 变基 · 08 与 HEAD 比较 · 09 修改提交信息
 import type { MenuItem, MenuSeparator } from "../components/ContextMenu";
-import type { OpenTarget, WorktreeEntry } from "./types";
+import type { LogFilter, OpenTarget, WorktreeEntry } from "./types";
 import { OPEN_TARGET_OPTIONS } from "./openTargets";
 import { splitRemoteRef } from "./refs";
 
@@ -741,6 +741,7 @@ export interface FileExternalMenuActions {
   openWith: (path: string, target: "vscode" | "cursor") => void;
   openDefault: (path: string) => void;
   fileHistory?: (path: string) => void;
+  filterGraphByPath?: (path: string) => void;
   copy: (text: string, label: string) => void;
 }
 
@@ -771,6 +772,21 @@ export function fileExternalMenu(
       label: "查看此文件历史",
       onSelect: () => a.fileHistory!(path),
     });
+  }
+  if (a.filterGraphByPath) {
+    const norm = path.replace(/\\/g, "/");
+    const slash = norm.lastIndexOf("/");
+    const dir = slash > 0 ? norm.slice(0, slash) : null;
+    items.push({
+      label: "按此文件过滤图谱",
+      onSelect: () => a.filterGraphByPath!(norm),
+    });
+    if (dir) {
+      items.push({
+        label: `按目录过滤图谱（${dir}）`,
+        onSelect: () => a.filterGraphByPath!(dir),
+      });
+    }
   }
   items.push({
     label: "复制文件路径",
@@ -825,6 +841,8 @@ export interface RepoMenuStore {
   openWorktreeFileWith: (path: string, target: OpenTarget) => unknown;
   openInEditor: (path: string) => unknown;
   openFileHistory: (path: string) => void;
+  setMainTab: (tab: "changes" | "history") => void;
+  setLogFilter: (patch: Partial<LogFilter>) => unknown;
 }
 
 export function bindRepoMenuActions(getState: () => RepoMenuStore): {
@@ -905,6 +923,10 @@ export function bindRepoMenuActions(getState: () => RepoMenuStore): {
     openWith: (p, target) => void getState().openWorktreeFileWith(p, target),
     openDefault: (p) => void getState().openInEditor(p),
     fileHistory: (p) => getState().openFileHistory(p),
+    filterGraphByPath: (p) => {
+      getState().setMainTab("history");
+      void getState().setLogFilter({ path: p });
+    },
     copy: branch.copy,
   };
 

@@ -25,10 +25,12 @@ export function FilterBar() {
   const identity = useRepo((s) => s.identity);
   const authorStats = useRepo((s) => s.authorStats);
   const refs = useRepo((s) => s.refs);
+  const status = useRepo((s) => s.status);
+  const detail = useRepo((s) => s.detail);
   const [open, setOpen] = useState<FilterMenuKey | null>(null);
   const [anchor, setAnchor] = useState({ x: 0, y: 0 });
   const anchorRef = useRef<HTMLElement | null>(null);
-  // 提交者块底部输入框的草稿：打开菜单时回填当前自定义筛选（「只看我的」不回填，它不是手输的）
+  // 提交者 / 路径下拉底部输入框的草稿
   const [draft, setDraft] = useState("");
 
   // 分支筛选只列本地分支（远程 ref / 标签不作为筛选维度）
@@ -40,6 +42,33 @@ export function FilterBar() {
         .sort((a, b) => a.localeCompare(b)),
     [refs],
   );
+  // 快捷路径：从工作区改动与当前选中提交的文件提取常见目录与文件（最多 8 条）
+  const recentPaths = useMemo(() => {
+    const dirs = new Set<string>();
+    const files = new Set<string>();
+    const collect = (p: string) => {
+      const norm = p.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+      if (!norm) return;
+      files.add(norm);
+      const slash = norm.lastIndexOf("/");
+      if (slash > 0) {
+        dirs.add(norm.slice(0, slash));
+        const firstSlash = norm.indexOf("/");
+        if (firstSlash > 0 && firstSlash < slash) {
+          dirs.add(norm.slice(0, firstSlash));
+        }
+      }
+    };
+    if (status) {
+      for (const f of status.staged) collect(f.path);
+      for (const f of status.unstaged) collect(f.path);
+      for (const f of status.unmerged) collect(f.path);
+    }
+    if (detail) {
+      for (const f of detail.files) collect(f.path);
+    }
+    return [...dirs, ...files].slice(0, 8);
+  }, [status, detail]);
   const labels = filterButtonLabels(logFilter, identity);
   const mine = authorPattern(identity);
 
@@ -54,6 +83,8 @@ export function FilterBar() {
     setAnchor({ x: r.left, y: r.bottom + 4 });
     if (key === "author") {
       setDraft(logFilter.author && logFilter.author !== mine ? logFilter.author : "");
+    } else if (key === "path") {
+      setDraft(logFilter.path ?? "");
     }
     setOpen(key);
   };
@@ -77,6 +108,12 @@ export function FilterBar() {
         active={logFilter.since !== null}
         onClick={(e) => toggle("date", e)}
       />
+      <FilterButton
+        label={`路径：${labels.path}`}
+        title={logFilter.path ? `路径：${logFilter.path}` : "按文件或目录过滤图谱"}
+        active={Boolean(logFilter.path)}
+        onClick={(e) => toggle("path", e)}
+      />
       {/* 有筛选在生效才占位：一眼看出「我看的不是全量」并给一键回默认 */}
       {logFilterActive(logFilter) && (
         <button
@@ -92,17 +129,25 @@ export function FilterBar() {
         <ContextMenu
           x={anchor.x}
           y={anchor.y}
-          items={filterMenuItems(open, { logFilter, branches, identity, authorStats }, pick)}
+          items={filterMenuItems(
+            open,
+            { logFilter, branches, identity, authorStats, recentPaths },
+            pick,
+          )}
           onClose={() => setOpen(null)}
           anchor={anchorRef}
           maxListH={open === "date" ? undefined : open === "branch" ? 320 : 264}
           footer={
-            open === "author" ? (
+            open === "author" || open === "path" ? (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   const v = draft.trim();
-                  void setLogFilter({ author: v ? v : null });
+                  if (open === "author") {
+                    void setLogFilter({ author: v ? v : null });
+                  } else {
+                    void setLogFilter({ path: v ? v : null });
+                  }
                   setOpen(null); // 回车即过滤并收起下拉，让结果立刻可见
                 }}
               >
@@ -110,9 +155,13 @@ export function FilterBar() {
                   autoFocus
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
-                  placeholder="输入姓名或邮箱，回车过滤…"
-                  aria-label="按提交者过滤"
-                  className="w-[190px] bg-transparent text-xs text-ink outline-none placeholder:text-faint"
+                  placeholder={
+                    open === "author"
+                      ? "输入姓名或邮箱，回车过滤…"
+                      : "输入文件或目录路径，回车过滤…"
+                  }
+                  aria-label={open === "author" ? "按提交者过滤" : "按路径过滤"}
+                  className="w-[210px] bg-transparent font-mono text-xs text-ink outline-none placeholder:font-sans placeholder:text-faint"
                 />
               </form>
             ) : undefined
@@ -125,17 +174,19 @@ export function FilterBar() {
 
 function FilterButton({
   label,
+  title,
   active,
   onClick,
 }: {
   label: string;
+  title?: string;
   active: boolean;
   onClick: (e: React.MouseEvent<HTMLButtonElement>) => void;
 }) {
   return (
     <button
       onClick={onClick}
-      title={label}
+      title={title ?? label}
       aria-haspopup="menu"
       // 窄窗口下允许收缩：标签截断，不许把搜索框挤出去
       className={

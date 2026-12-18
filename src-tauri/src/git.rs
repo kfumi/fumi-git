@@ -507,6 +507,12 @@ pub struct LogFilter {
     /// 代码变更内容搜索（Pickaxe：下推 git log -S <str>）
     #[serde(default)]
     pub pickaxe: Option<String>,
+    /// 代码变更正则搜索（Pickaxe：下推 git log -G <regex>）
+    #[serde(default)]
+    pub pickaxe_regex: Option<String>,
+    /// 按文件或目录路径过滤（下推 git log ... -- <path>）
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 impl LogFilter {
@@ -529,6 +535,42 @@ impl LogFilter {
     fn pickaxe(&self) -> Option<&str> {
         self.pickaxe.as_deref().map(str::trim).filter(|s| !s.is_empty())
     }
+
+    fn pickaxe_regex(&self) -> Option<&str> {
+        self.pickaxe_regex
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    fn path(&self) -> Option<&str> {
+        self.path.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+}
+
+/// 规整日志路径过滤参数：允许历史中已删除的文件/目录，仅拒绝越界与空字节。
+fn normalize_filter_path(raw: &str) -> GitResult<String> {
+    let cleaned = raw
+        .trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .trim_end_matches('/')
+        .to_string();
+    if cleaned.is_empty() {
+        return Err(GitError::CommandFailed("路径过滤不能为空".into()));
+    }
+    if cleaned.contains('\0') {
+        return Err(GitError::CommandFailed("路径包含非法字符".into()));
+    }
+    for seg in cleaned.split('/') {
+        if seg == ".." {
+            return Err(GitError::CommandFailed(format!(
+                "不允许使用上级目录路径：{raw}"
+            )));
+        }
+    }
+    Ok(cleaned)
 }
 
 /// 时间范围白名单 → git 能解析的时间串（前端只传档位，不接受任意日期表达式）。
@@ -585,6 +627,9 @@ pub fn get_log_filtered(
     if let Some(s) = filter.pickaxe() {
         args.push(format!("-S{s}"));
     }
+    if let Some(re) = filter.pickaxe_regex() {
+        args.push(format!("-G{re}"));
+    }
     if let Some(r) = filter.since() {
         args.push(format!("--since={}", since_spec(r)?));
     }
@@ -605,6 +650,11 @@ pub fn get_log_filtered(
                 args.push("HEAD".to_string());
             }
         }
+    }
+    if let Some(raw_path) = filter.path() {
+        let safe_path = normalize_filter_path(raw_path)?;
+        args.push("--".to_string());
+        args.push(safe_path);
     }
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     let raw = repo.run(&argv)?;
@@ -633,6 +683,202 @@ pub fn get_user_identity(repo: &GitRepo) -> UserIdentity {
     UserIdentity {
         name: get("user.name"),
         email: get("user.email"),
+    }
+}
+
+// ── 仓库配置（提交身份 / .gitignore / Hooks 可视化）────────────────────────────
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RepoIdentityConfig {
+    pub effective_name: Option<String>,
+    pub effective_email: Option<String>,
+    pub local_name: Option<String>,
+    pub local_email: Option<String>,
+    pub global_name: Option<String>,
+    pub global_email: Option<String>,
+}
+
+fn read_git_config_key(repo: &GitRepo, scope: Option<&str>, key: &str) -> Option<String> {
+    let args: Vec<&str> = match scope {
+        Some(s) => vec!["config", s, "--get", "--default=", key],
+        None => vec!["config", "--get", "--default=", key],
+    };
+    repo.run(&args)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn get_repo_identity_config(repo: &GitRepo) -> RepoIdentityConfig {
+    RepoIdentityConfig {
+        effective_name: read_git_config_key(repo, None, "user.name"),
+        effective_email: read_git_config_key(repo, None, "user.email"),
+        local_name: read_git_config_key(repo, Some("--local"), "user.name"),
+        local_email: read_git_config_key(repo, Some("--local"), "user.email"),
+        global_name: read_git_config_key(repo, Some("--global"), "user.name"),
+        global_email: read_git_config_key(repo, Some("--global"), "user.email"),
+    }
+}
+
+/// 设置当前仓库局部提交身份（传 None 或空串表示清除局部覆盖，回退到全局配置）。
+pub fn set_repo_identity(
+    repo: &GitRepo,
+    name: Option<&str>,
+    email: Option<&str>,
+) -> GitResult<RepoIdentityConfig> {
+    let apply = |key: &str, val: Option<&str>| -> GitResult<()> {
+        let trimmed = val.map(str::trim).filter(|s| !s.is_empty());
+        match trimmed {
+            Some(v) => {
+                repo.run(&["config", "--local", key, v])?;
+            }
+            None => {
+                // `--unset-all` 在键本来不存在时返回退出码 5，属于预期无操作
+                let out = spawn_git(Some(&repo.root), &["config", "--local", "--unset-all", key], None)?;
+                if !out.success && !out.stderr.trim().is_empty() {
+                    return Err(GitError::CommandFailed(out.stderr.trim().to_string()));
+                }
+            }
+        }
+        Ok(())
+    };
+    apply("user.name", name)?;
+    apply("user.email", email)?;
+    Ok(get_repo_identity_config(repo))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GitignoreContent {
+    pub path: String,
+    pub exists: bool,
+    pub content: String,
+}
+
+pub fn read_gitignore(repo: &GitRepo) -> GitResult<GitignoreContent> {
+    let path = repo.root.join(".gitignore");
+    let exists = path.is_file();
+    let content = if exists {
+        std::fs::read_to_string(&path)
+            .map_err(|e| GitError::Io(format!("读取 .gitignore 失败：{e}")))?
+    } else {
+        String::new()
+    };
+    Ok(GitignoreContent {
+        path: path.to_string_lossy().into_owned(),
+        exists,
+        content,
+    })
+}
+
+pub fn write_gitignore(repo: &GitRepo, content: &str) -> GitResult<()> {
+    let path = repo.root.join(".gitignore");
+    std::fs::write(&path, content)
+        .map_err(|e| GitError::Io(format!("写入 .gitignore 失败：{e}")))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HookEntry {
+    pub name: String,
+    pub path: String,
+    pub enabled: bool,
+    pub is_sample: bool,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RepoHooksInfo {
+    pub hooks_dir: String,
+    pub configured_path: Option<String>,
+    pub dir_exists: bool,
+    pub hooks: Vec<HookEntry>,
+}
+
+fn resolve_hooks_dir(repo: &GitRepo) -> (PathBuf, Option<String>) {
+    let configured = read_git_config_key(repo, None, "core.hooksPath");
+    let dir = if let Some(ref raw) = configured {
+        let p = PathBuf::from(raw);
+        if p.is_absolute() {
+            p
+        } else {
+            repo.root.join(p)
+        }
+    } else {
+        repo.common_dir.join("hooks")
+    };
+    (dir, configured)
+}
+
+#[cfg(unix)]
+fn is_hook_executable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn is_hook_executable(_meta: &std::fs::Metadata) -> bool {
+    true
+}
+
+pub fn list_repo_hooks(repo: &GitRepo) -> GitResult<RepoHooksInfo> {
+    let (hooks_dir, configured_path) = resolve_hooks_dir(repo);
+    let dir_exists = hooks_dir.is_dir();
+    let mut hooks = Vec::new();
+    if dir_exists {
+        let rd = std::fs::read_dir(&hooks_dir)
+            .map_err(|e| GitError::Io(format!("读取 hooks 目录失败：{e}")))?;
+        for entry in rd.flatten() {
+            let meta = match entry.metadata() {
+                Ok(m) if m.is_file() => m,
+                _ => continue,
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_sample = name.ends_with(".sample");
+            let enabled = !is_sample && is_hook_executable(&meta);
+            hooks.push(HookEntry {
+                name,
+                path: entry.path().to_string_lossy().into_owned(),
+                enabled,
+                is_sample,
+                size: meta.len(),
+            });
+        }
+        hooks.sort_by(|a, b| {
+            b.enabled
+                .cmp(&a.enabled)
+                .then_with(|| a.is_sample.cmp(&b.is_sample))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+    }
+    Ok(RepoHooksInfo {
+        hooks_dir: hooks_dir.to_string_lossy().into_owned(),
+        configured_path,
+        dir_exists,
+        hooks,
+    })
+}
+
+const HOOK_PREVIEW_MAX_BYTES: usize = 64 * 1024;
+
+pub fn read_hook_preview(repo: &GitRepo, name: &str) -> GitResult<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed == "."
+        || trimmed == ".."
+    {
+        return Err(GitError::CommandFailed(format!("非法钩子文件名：{name}")));
+    }
+    let (hooks_dir, _) = resolve_hooks_dir(repo);
+    let target = hooks_dir.join(trimmed);
+    let bytes = std::fs::read(&target)
+        .map_err(|e| GitError::Io(format!("读取钩子脚本失败：{e}")))?;
+    if bytes.len() > HOOK_PREVIEW_MAX_BYTES {
+        let mut s = String::from_utf8_lossy(&bytes[..HOOK_PREVIEW_MAX_BYTES]).into_owned();
+        s.push_str("\n\n…（文件超过 64 KB，已截断预览）");
+        Ok(s)
+    } else {
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 }
 
@@ -6922,6 +7168,117 @@ mod tests {
         let c_img = get_commit_binary_diff(&opened, &head, "icon.png", None).unwrap();
         assert_eq!(c_img.old.as_ref().unwrap().size, png_v1.len() as u64);
         assert_eq!(c_img.new.as_ref().unwrap().size, png_v2.len() as u64);
+    }
+
+    #[test]
+    fn log_filter_pickaxe_regex_and_path() {
+        let t = repo();
+        let dir = t.path();
+        fs::create_dir_all(dir.join("src/ui")).unwrap();
+        fs::create_dir_all(dir.join("docs")).unwrap();
+
+        fs::write(dir.join("src/ui/a.ts"), "export const answer = 42;\n").unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-m", "add ui a"]);
+
+        fs::write(dir.join("docs/readme.md"), "hello world 123\n").unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-m", "add docs"]);
+
+        fs::write(dir.join("src/ui/a.ts"), "export const answer = 99;\n").unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-m", "update ui answer"]);
+
+        let opened = GitRepo::open(dir).unwrap();
+
+        // 1) 按目录路径过滤
+        let ui_only = get_log_filtered(
+            &opened,
+            0,
+            50,
+            &LogFilter {
+                path: Some("src/ui".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let subjects: Vec<&str> = ui_only.commits.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, vec!["update ui answer", "add ui a"]);
+
+        // 2) 按正则 pickaxe (-G) 过滤
+        let regex_hits = get_log_filtered(
+            &opened,
+            0,
+            50,
+            &LogFilter {
+                pickaxe_regex: Some("answer\\s*=\\s*[0-9]+".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let regex_subjects: Vec<&str> = regex_hits
+            .commits
+            .iter()
+            .map(|c| c.subject.as_str())
+            .collect();
+        assert_eq!(regex_subjects, vec!["update ui answer", "add ui a"]);
+
+        // 3) 拒绝目录穿越路径
+        let bad = get_log_filtered(
+            &opened,
+            0,
+            10,
+            &LogFilter {
+                path: Some("../escape".into()),
+                ..Default::default()
+            },
+        );
+        assert!(bad.is_err());
+    }
+
+    #[test]
+    fn repo_identity_gitignore_and_hooks() {
+        let t = repo();
+        let dir = t.path();
+        let opened = GitRepo::open(dir).unwrap();
+
+        // 1) 仓库局部身份设置与清除
+        let updated = set_repo_identity(&opened, Some("Local Dev"), Some("local@example.com")).unwrap();
+        assert_eq!(updated.local_name.as_deref(), Some("Local Dev"));
+        assert_eq!(updated.local_email.as_deref(), Some("local@example.com"));
+        assert_eq!(updated.effective_name.as_deref(), Some("Local Dev"));
+
+        let cleared = set_repo_identity(&opened, None, None).unwrap();
+        assert!(cleared.local_name.is_none());
+        assert!(cleared.local_email.is_none());
+
+        // 2) .gitignore 读写
+        let before = read_gitignore(&opened).unwrap();
+        assert!(!before.exists);
+        write_gitignore(&opened, "node_modules/\n.env\n").unwrap();
+        let after = read_gitignore(&opened).unwrap();
+        assert!(after.exists);
+        assert_eq!(after.content, "node_modules/\n.env\n");
+
+        // 3) Hooks 默认目录与 core.hooksPath 切换
+        let custom_hooks = dir.join(".githooks");
+        fs::create_dir_all(&custom_hooks).unwrap();
+        fs::write(custom_hooks.join("pre-commit"), "#!/bin/sh\necho ok\n").unwrap();
+        fs::write(custom_hooks.join("commit-msg.sample"), "#!/bin/sh\n").unwrap();
+        git(dir, &["config", "--local", "core.hooksPath", ".githooks"]);
+
+        let info = list_repo_hooks(&opened).unwrap();
+        assert_eq!(info.configured_path.as_deref(), Some(".githooks"));
+        assert!(info.dir_exists);
+        assert!(info.hooks.iter().any(|h| h.name == "pre-commit" && !h.is_sample));
+        assert!(info
+            .hooks
+            .iter()
+            .any(|h| h.name == "commit-msg.sample" && h.is_sample && !h.enabled));
+
+        let preview = read_hook_preview(&opened, "pre-commit").unwrap();
+        assert!(preview.contains("echo ok"));
+        assert!(read_hook_preview(&opened, "../evil").is_err());
     }
 }
 

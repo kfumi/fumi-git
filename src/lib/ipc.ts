@@ -17,6 +17,7 @@ import type {
   FileHistoryEntry,
   GitCommandLogEntry,
   GitError,
+  GitignoreContent,
   GitOperation,
   LogFilter,
   LogPage,
@@ -27,6 +28,8 @@ import type {
   RefEntry,
   ReflogEntry,
   RepoChange,
+  RepoHooksInfo,
+  RepoIdentityConfig,
   RepoMeta,
   RepoStatus,
   StashEntry,
@@ -317,6 +320,15 @@ export const ipc = {
       path,
       oldPath: oldPath ?? null,
     }),
+
+  // ── 仓库配置与 Hooks 可视化 ──
+  getRepoIdentityConfig: () => cmd<RepoIdentityConfig>("get_repo_identity_config"),
+  setRepoIdentity: (name: string | null, email: string | null) =>
+    cmd<RepoIdentityConfig>("set_repo_identity", { name, email }),
+  readGitignore: () => cmd<GitignoreContent>("read_gitignore"),
+  writeGitignore: (content: string) => cmd<void>("write_gitignore", { content }),
+  listRepoHooks: () => cmd<RepoHooksInfo>("list_repo_hooks"),
+  readHookPreview: (name: string) => cmd<string>("read_hook_preview", { name }),
 };
 
 export function listenRepoChanged(cb: (change: RepoChange) => void): Promise<() => void> {
