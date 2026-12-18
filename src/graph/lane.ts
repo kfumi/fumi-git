@@ -10,10 +10,10 @@
 import type { CommitEntry } from "../lib/types";
 import { createGraphLayout } from "./layoutAlgorithm";
 
-/** 4 色循环，顺序对齐 ZCode 的 descendant / renamed / added / modified（深色）。 */
-export const GRAPH_PALETTE = ["#FF8A30", "#4099FF", "#46BF72", "#FF8A30"];
-/** 浅色主题取 ZCode 的 light 值；第 1、4 位同为琥珀是参考实现原样。 */
-export const GRAPH_PALETTE_LIGHT = ["#E07B00", "#0B7FFF", "#1E8A3E", "#E07B00"];
+/** 4 色循环（深色）：钴蓝 / 翡翠 / 琥珀 / 紫罗兰，在曜石底上清晰明快且互不混淆 */
+export const GRAPH_PALETTE = ["#5b9aff", "#34d399", "#f59e0b", "#c084fc"];
+/** 浅色主题 4 色循环：高对比度宝石色，在纯白画布上干净锐利 */
+export const GRAPH_PALETTE_LIGHT = ["#2563eb", "#059669", "#d97706", "#9333ea"];
 
 export const LANE_STEP = 18;
 export const GRAPH_PAD = 16;

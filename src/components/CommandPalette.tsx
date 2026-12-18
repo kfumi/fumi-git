@@ -315,8 +315,8 @@ export function CommandPalette() {
         if (e.target === e.currentTarget) close();
       }}
     >
-      <div className="dialog-in flex max-h-[64vh] w-[min(560px,92vw)] flex-col overflow-hidden rounded-[14px] border border-brd bg-panel shadow-card">
-        <div className="flex h-11 shrink-0 items-center gap-2.5 border-b border-brd px-3.5">
+      <div className="dialog-in flex max-h-[64vh] w-[min(560px,92vw)] flex-col overflow-hidden rounded-2xl border border-brd bg-panel/95 shadow-card backdrop-blur-xl">
+        <div className="flex h-11 shrink-0 items-center gap-2.5 border-b border-brd-soft px-4">
           <Search size={14} className="shrink-0 text-faint" aria-hidden />
           <input
             ref={inputRef}
@@ -342,12 +342,12 @@ export function CommandPalette() {
             placeholder="输入命令、分支名或仓库名…"
             className="min-w-0 flex-1 bg-transparent text-xs text-ink outline-none placeholder:text-faint"
           />
-          <kbd className="rounded border border-brd bg-panel2 px-1.5 py-0.5 font-mono text-[0.59375rem] text-faint">
+          <kbd className="rounded-md bg-panel2 px-1.5 py-0.5 font-mono text-[0.59375rem] text-faint">
             ESC
           </kbd>
         </div>
 
-        <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto py-1.5">
+        <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
             <div className="px-4 py-6 text-center text-xs text-faint">没有匹配的命令</div>
           ) : (
@@ -357,7 +357,7 @@ export function CommandPalette() {
               return (
                 <div key={item.id}>
                   {showGroup && (
-                    <div className="px-3.5 pb-1 pt-2 text-[0.625rem] font-medium tracking-wider text-faint">
+                    <div className="px-2.5 pb-1 pt-2 text-[0.625rem] font-medium text-faint">
                       {item.group}
                     </div>
                   )}
@@ -366,8 +366,8 @@ export function CommandPalette() {
                     onMouseEnter={() => setActiveIdx(idx)}
                     onClick={() => exec(item)}
                     className={
-                      "flex h-8 w-full items-center justify-between gap-3 px-3.5 text-left text-xs transition-colors " +
-                      (active ? "bg-sel-strong text-ink" : "text-dim hover:bg-hover")
+                      "flex h-8 w-full items-center justify-between gap-3 rounded-lg px-2.5 text-left text-xs transition-colors " +
+                      (active ? "bg-accent-soft font-medium text-ink" : "text-dim hover:bg-hover")
                     }
                   >
                     <span className="flex min-w-0 items-center gap-2">

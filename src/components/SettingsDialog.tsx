@@ -1,9 +1,33 @@
-// 设置对话框（工具栏齿轮）：外观（主题）/ 字体 / 字号 / 缩放。
-// 即时生效即时持久化，无保存按钮（与主题切换的行为一致）。
-// 视觉沿用 ui-spec §4 模态基元；表单内容不走 DialogHost（那是确认动作流）。
+// 设置对话框：宽敞双栏桌面级设置中心（常规 / 外观 / AI 助手 / 关于）
+// 常规与外观项即时生效；AI 助手配置与密钥走显式保存。
 import { useEffect, useRef, useState } from "react";
-import { LoaderCircle, Minus, Plus, RotateCcw, X } from "lucide-react";
-import { useTheme, THEME_LABELS } from "../theme";
+import {
+  Check,
+  ChevronDown,
+  Columns2,
+  Copy,
+  Cpu,
+  GitBranch,
+  Info,
+  Keyboard,
+  LoaderCircle,
+  Lock,
+  Minus,
+  Monitor,
+  Moon,
+  Palette,
+  Plus,
+  RotateCcw,
+  Rows2,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Sun,
+  Terminal,
+  User,
+  X,
+} from "lucide-react";
+import { useTheme, THEME_LABELS, ACCENT_OPTIONS } from "../theme";
 import {
   useAppearance,
   UI_FONT_PRESETS,
@@ -22,10 +46,23 @@ import type {
   OpenTarget,
   ThemeMode,
 } from "../lib/types";
+import logo from "../assets/logo.png";
+
+type SettingsTab = "general" | "appearance" | "ai" | "about";
+
+const APP_VERSION = "0.1.0";
+
+const TABS: Array<{ id: SettingsTab; label: string; desc: string; icon: typeof Palette }> = [
+  { id: "general", label: "常规", desc: "代码对比偏好、外部打开程序与提交身份", icon: SlidersHorizontal },
+  { id: "appearance", label: "外观", desc: "主题模式、字体栈与界面缩放比例", icon: Palette },
+  { id: "ai", label: "AI 助手", desc: "提交信息生成与合并冲突取舍建议", icon: Sparkles },
+  { id: "about", label: "关于", desc: "版本信息、架构特性与常用快捷键", icon: Info },
+];
 
 export function SettingsDialog() {
   const open = useAppearance((s) => s.settingsOpen);
   const close = useAppearance((s) => s.closeSettings);
+  const [tab, setTab] = useState<SettingsTab>("general");
 
   // Escape 关闭（捕获阶段，避免输入框焦点拦截）
   useEffect(() => {
@@ -38,9 +75,11 @@ export function SettingsDialog() {
   }, [open, close]);
 
   if (!open) return null;
+  const activeTab = TABS.find((t) => t.id === tab) ?? TABS[0];
+
   return (
     <div
-      className="overlay-in fixed inset-0 z-[60] flex items-center justify-center bg-[var(--overlay)] backdrop-blur-[2px]"
+      className="overlay-in fixed inset-0 z-[60] flex items-center justify-center bg-[var(--overlay)] p-5 backdrop-blur-[3px]"
       role="dialog"
       aria-modal="true"
       aria-label="设置"
@@ -48,111 +87,472 @@ export function SettingsDialog() {
         if (e.target === e.currentTarget) close();
       }}
     >
-      <div className="dialog-in w-[440px] max-h-[76vh] overflow-y-auto rounded-[14px] border border-brd bg-panel shadow-card">
-        <header className="sticky top-0 z-10 flex items-center justify-between border-b border-brd bg-panel/95 px-5 py-3.5 backdrop-blur-sm">
-          <h3 className="text-[0.875rem] font-semibold tracking-[-0.01em]">设置</h3>
-          <button
-            onClick={close}
-            aria-label="关闭设置"
-            className="flex h-6 w-6 items-center justify-center rounded-md text-faint transition-colors hover:bg-hover hover:text-ink"
-          >
-            <X size={14} aria-hidden />
-          </button>
-        </header>
+      <div className="dialog-in flex h-[min(640px,86vh)] w-[min(820px,92vw)] overflow-hidden rounded-2xl border border-brd bg-panel/95 shadow-card backdrop-blur-xl">
+        {/* 左侧分类导航 */}
+        <aside className="flex w-[196px] shrink-0 flex-col border-r border-brd-soft bg-bg/45 p-4">
+          <div className="mb-4 px-2.5 pt-0.5 text-[0.875rem] font-semibold tracking-[-0.015em] text-ink">
+            设置
+          </div>
+          <nav className="flex flex-col gap-1" aria-label="设置分类">
+            {TABS.map((t) => {
+              const Icon = t.icon;
+              const active = tab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setTab(t.id)}
+                  className={
+                    "flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs transition-colors " +
+                    (active
+                      ? "bg-panel2 font-medium text-ink shadow-[inset_0_0_0_1px_var(--border)]"
+                      : "text-dim hover:bg-hover hover:text-ink")
+                  }
+                >
+                  <Icon
+                    size={14}
+                    aria-hidden
+                    className={active ? "shrink-0 text-ink" : "shrink-0 text-faint"}
+                  />
+                  <span className="truncate">{t.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+          <div className="mt-auto border-t border-brd-soft px-2.5 pt-3 text-[0.625rem] text-faint">
+            <div>FumiGit v{APP_VERSION}</div>
+            <div className="mt-0.5 opacity-80">常规与外观即时生效</div>
+          </div>
+        </aside>
 
-        <ThemeSection />
-        <FontSection />
-        <ScaleSection />
-        <OpenTargetSection />
-        <AiSection />
+        {/* 右侧内容区 */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="flex shrink-0 items-center justify-between border-b border-brd-soft px-7 py-4">
+            <div>
+              <h3 className="text-[0.9375rem] font-semibold leading-tight text-ink">
+                {activeTab.label}
+              </h3>
+              <p className="mt-0.5 text-[0.71875rem] text-faint">{activeTab.desc}</p>
+            </div>
+            <button
+              type="button"
+              onClick={close}
+              aria-label="关闭设置"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-faint transition-colors hover:bg-hover hover:text-ink"
+            >
+              <X size={15} aria-hidden />
+            </button>
+          </header>
+
+          <div className="min-h-0 flex-1 overflow-y-auto px-7 py-6">
+            {tab === "general" && <GeneralTab />}
+            {tab === "appearance" && <AppearanceTab />}
+            {tab === "ai" && <AiTab />}
+            {tab === "about" && <AboutTab />}
+          </div>
+        </div>
       </div>
     </div>
   );
 }
 
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
+/* ── 通用排版基元 ─────────────────────────────────────────────────────────── */
+
+function GroupCard({
+  title,
+  children,
+}: {
+  title?: string;
+  children: React.ReactNode;
+}) {
   return (
-    <div className="flex items-center justify-between gap-3 py-1.5">
-      <span className="shrink-0 text-xs text-dim">{label}</span>
-      {children}
+    <div className="mb-6 last:mb-0">
+      {title && <h4 className="section-label mb-2.5 px-0.5">{title}</h4>}
+      <div className="divide-y divide-brd-soft rounded-xl border border-brd-soft bg-panel2/35">
+        {children}
+      </div>
     </div>
   );
 }
 
-function SectionTitle({ label }: { label: string }) {
-  return <h4 className="section-label pb-1 pt-4">{label}</h4>;
+function SettingRow({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-5 px-4 py-3">
+      <div className="min-w-0">
+        <div className="text-xs font-medium text-ink">{label}</div>
+        {hint && <div className="mt-0.5 text-[0.6875rem] text-faint">{hint}</div>}
+      </div>
+      <div className="shrink-0">{children}</div>
+    </div>
+  );
 }
 
-function ThemeSection() {
+function SelectBox({
+  value,
+  onChange,
+  disabled,
+  ariaLabel,
+  className = "w-[240px]",
+  children,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+  ariaLabel: string;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className={`relative ${className}`}>
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={disabled}
+        aria-label={ariaLabel}
+        className="h-8 w-full appearance-none rounded-lg border border-brd bg-bg/80 pl-3 pr-8 text-xs text-ink outline-none transition-colors hover:border-brd-strong focus:border-accent/70 disabled:opacity-40"
+      >
+        {children}
+      </select>
+      <ChevronDown
+        size={12}
+        aria-hidden
+        className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-faint"
+      />
+    </div>
+  );
+}
+
+function Toggle({
+  checked,
+  onChange,
+  ariaLabel,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  ariaLabel: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      onClick={() => onChange(!checked)}
+      className={
+        "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-150 " +
+        (checked ? "bg-accent" : "bg-panel3")
+      }
+    >
+      <span
+        className={
+          "inline-block h-3.5 w-3.5 rounded-full transition-transform duration-150 " +
+          (checked ? "translate-x-[19px] bg-accent-fg" : "translate-x-[3px] bg-dim")
+        }
+      />
+    </button>
+  );
+}
+
+/* ── Tab 1: 常规 ──────────────────────────────────────────────────────────── */
+
+function GeneralTab() {
+  const configured = useRepo((s) => s.config?.default_open_target);
+  const setDefaultOpenTarget = useRepo((s) => s.setDefaultOpenTarget);
+  const diffMode = useRepo((s) => s.diffMode);
+  const setDiffMode = useRepo((s) => s.setDiffMode);
+  const diffWordHighlight = useRepo((s) => s.diffWordHighlight);
+  const setDiffWordHighlight = useRepo((s) => s.setDiffWordHighlight);
+  const diffIgnoreWhitespace = useRepo((s) => s.diffIgnoreWhitespace);
+  const setDiffIgnoreWhitespace = useRepo((s) => s.setDiffIgnoreWhitespace);
+  const identity = useRepo((s) => s.identity);
+  const meta = useRepo((s) => s.meta);
+  const current = normalizeOpenTarget(configured);
+
+  return (
+    <div>
+      {/* 代码对比（Diff）偏好 */}
+      <GroupCard title="代码对比偏好">
+        <SettingRow label="默认对比布局" hint="查看文件变更或提交详情时的展示方式">
+          <div className="flex items-center gap-0.5 rounded-lg bg-bg/80 p-0.5 ring-1 ring-brd">
+            <button
+              type="button"
+              onClick={() => setDiffMode("unified")}
+              aria-pressed={diffMode === "unified"}
+              className={
+                "flex h-6 items-center gap-1.5 rounded-md px-2.5 text-[0.6875rem] transition-colors " +
+                (diffMode === "unified"
+                  ? "bg-accent font-medium text-accent-fg"
+                  : "text-dim hover:text-ink")
+              }
+            >
+              <Rows2 size={11} aria-hidden />
+              行内
+            </button>
+            <button
+              type="button"
+              onClick={() => setDiffMode("split")}
+              aria-pressed={diffMode === "split"}
+              className={
+                "flex h-6 items-center gap-1.5 rounded-md px-2.5 text-[0.6875rem] transition-colors " +
+                (diffMode === "split"
+                  ? "bg-accent font-medium text-accent-fg"
+                  : "text-dim hover:text-ink")
+              }
+            >
+              <Columns2 size={11} aria-hidden />
+              并排
+            </button>
+          </div>
+        </SettingRow>
+        <SettingRow label="词级差异高亮" hint="在增删行内精确标出改动的具体词段">
+          <Toggle
+            checked={diffWordHighlight}
+            onChange={setDiffWordHighlight}
+            ariaLabel="词级差异高亮"
+          />
+        </SettingRow>
+        <SettingRow label="忽略空白字符差异" hint="等效于 git diff -w，减少缩进变动干扰">
+          <Toggle
+            checked={diffIgnoreWhitespace}
+            onChange={(v) => void setDiffIgnoreWhitespace(v)}
+            ariaLabel="忽略空白字符差异"
+          />
+        </SettingRow>
+      </GroupCard>
+
+      {/* 默认外部打开程序 */}
+      <div className="mb-6">
+        <h4 className="section-label mb-2.5 px-0.5">默认外部打开程序</h4>
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+          {OPEN_TARGET_OPTIONS.map((opt) => {
+            const Icon = opt.Icon;
+            const active = opt.value === current;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => void setDefaultOpenTarget(opt.value as OpenTarget)}
+                aria-pressed={active}
+                className={
+                  "flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-all " +
+                  (active
+                    ? "border-accent bg-panel2 text-ink shadow-xs"
+                    : "border-brd-soft bg-panel2/35 text-dim hover:border-brd hover:bg-panel2/70 hover:text-ink")
+                }
+              >
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-bg/80 ring-1 ring-brd-soft">
+                  <Icon className="h-4 w-4" />
+                </span>
+                <span className="min-w-0 flex-1 truncate text-xs font-medium">{opt.label}</span>
+                {active && <Check size={13} className="shrink-0 text-ink" aria-hidden />}
+              </button>
+            );
+          })}
+        </div>
+        <p className="mt-2 px-0.5 text-[0.65625rem] text-faint">
+          点击顶部工具栏打开按钮时直接启动该程序，也可通过旁边的下拉菜单临时切换。
+        </p>
+      </div>
+
+      {/* 当前仓库 Git 提交身份（只读核对） */}
+      {meta && (
+        <GroupCard title={`当前仓库提交身份（${meta.name}）`}>
+          <div className="flex items-center gap-3 px-4 py-3">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-bg/80 text-dim ring-1 ring-brd-soft">
+              <User size={14} aria-hidden />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-xs font-medium text-ink">
+                {identity?.name || "未配置 user.name"}
+              </div>
+              <div className="mt-0.5 truncate font-mono text-[0.6875rem] text-faint">
+                {identity?.email || "未配置 user.email"}
+              </div>
+            </div>
+            <span className="shrink-0 rounded-md bg-panel2 px-2 py-0.5 font-mono text-[0.625rem] text-faint">
+              git config
+            </span>
+          </div>
+        </GroupCard>
+      )}
+    </div>
+  );
+}
+
+/* ── Tab 2: 外观 ──────────────────────────────────────────────────────────── */
+
+const THEME_META: Record<ThemeMode, { icon: typeof Moon; desc: string }> = {
+  dark: { icon: Moon, desc: "深邃纯黑" },
+  light: { icon: Sun, desc: "纯净亮白" },
+  system: { icon: Monitor, desc: "跟随系统" },
+};
+
+function AppearanceTab() {
   const mode = useTheme((s) => s.mode);
   const setMode = useTheme((s) => s.setMode);
-  return (
-    <section className="px-5 pb-1">
-      <SectionTitle label="外观" />
-      <div className="flex gap-0.5 rounded-lg border border-brd bg-panel2 p-0.5">
-        {(Object.keys(THEME_LABELS) as ThemeMode[]).map((m) => (
-          <button
-            key={m}
-            onClick={() => setMode(m)}
-            aria-pressed={mode === m}
-            className={
-              "h-7 flex-1 rounded-md text-xs transition-colors " +
-              (mode === m
-                ? "bg-accent-soft font-medium text-accent-ink shadow-[inset_0_0_0_1px_var(--accent)]"
-                : "text-dim hover:bg-hover hover:text-ink")
-            }
-          >
-            {THEME_LABELS[m]}
-          </button>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function FontSection() {
+  const accent = useTheme((s) => s.accent);
+  const setAccent = useTheme((s) => s.setAccent);
   const uiFont = useAppearance((s) => s.uiFont);
   const monoFont = useAppearance((s) => s.monoFont);
   const setUiFont = useAppearance((s) => s.setUiFont);
   const setMonoFont = useAppearance((s) => s.setMonoFont);
-  const selectCls =
-    "h-8 min-w-0 flex-1 rounded-lg border border-brd bg-panel2 px-2.5 text-xs text-ink outline-none transition-colors focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]";
+  const fontScale = useAppearance((s) => s.fontScale);
+  const zoom = useAppearance((s) => s.zoom);
+  const bumpFontScale = useAppearance((s) => s.bumpFontScale);
+  const resetFontScale = useAppearance((s) => s.resetFontScale);
+  const bumpZoom = useAppearance((s) => s.bumpZoom);
+  const resetZoom = useAppearance((s) => s.resetZoom);
+
   return (
-    <section className="px-5 pb-1">
-      <SectionTitle label="字体" />
-      <Row label="界面字体">
-        <select
-          value={uiFont ?? ""}
-          onChange={(e) => setUiFont(e.target.value || null)}
-          className={selectCls}
-          aria-label="界面字体"
-        >
-          {UI_FONT_PRESETS.map((p) => (
-            <option key={p.key ?? "default"} value={p.key ?? ""}>
-              {p.label}
-            </option>
-          ))}
-        </select>
-      </Row>
-      <Row label="等宽字体">
-        <select
-          value={monoFont ?? ""}
-          onChange={(e) => setMonoFont(e.target.value || null)}
-          className={selectCls}
-          aria-label="等宽字体"
-        >
-          {MONO_FONT_PRESETS.map((p) => (
-            <option key={p.key ?? "default"} value={p.key ?? ""}>
-              {p.label}
-            </option>
-          ))}
-        </select>
-      </Row>
-      {/* 预览：hash 用等宽、正文用界面字体，选中即换 */}
-      <div className="mt-2 rounded-lg border border-brd-soft bg-panel2 px-3 py-2.5 text-xs text-dim">
-        提交图谱是主角 <span className="font-mono text-accent-ink">5d16d09</span> AaBb 与国
+    <div>
+      {/* 主题选择卡 */}
+      <div className="mb-6">
+        <h4 className="section-label mb-2.5 px-0.5">主题模式</h4>
+        <div className="grid grid-cols-3 gap-2.5">
+          {(Object.keys(THEME_LABELS) as ThemeMode[]).map((m) => {
+            const Icon = THEME_META[m].icon;
+            const active = mode === m;
+            return (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setMode(m)}
+                aria-pressed={active}
+                className={
+                  "flex items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition-all " +
+                  (active
+                    ? "border-accent bg-panel2 text-ink shadow-xs"
+                    : "border-brd-soft bg-panel2/35 text-dim hover:border-brd hover:bg-panel2/70 hover:text-ink")
+                }
+              >
+                <span
+                  className={
+                    "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg " +
+                    (active ? "bg-accent text-accent-fg" : "bg-panel3 text-dim")
+                  }
+                >
+                  <Icon size={14} aria-hidden />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-medium">{THEME_LABELS[m]}</span>
+                  <span className="block text-[0.625rem] text-faint">{THEME_META[m].desc}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
-    </section>
+
+      {/* 主题色选择 */}
+      <div className="mb-6">
+        <h4 className="section-label mb-2.5 px-0.5">主题色</h4>
+        <div className="grid grid-cols-3 gap-2">
+          {ACCENT_OPTIONS.map((opt) => {
+            const active = accent === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setAccent(opt.id)}
+                aria-pressed={active}
+                className={
+                  "flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-all " +
+                  (active
+                    ? "border-accent bg-panel2 text-ink shadow-xs"
+                    : "border-brd-soft bg-panel2/35 text-dim hover:border-brd hover:bg-panel2/70 hover:text-ink")
+                }
+              >
+                {opt.id === "mono" ? (
+                  <span
+                    aria-hidden
+                    className="h-4 w-4 shrink-0 rounded-full ring-1 ring-brd-strong"
+                    style={{
+                      background: "linear-gradient(135deg, #fafafa 50%, #18181b 50%)",
+                    }}
+                  />
+                ) : (
+                  <span
+                    aria-hidden
+                    className="h-4 w-4 shrink-0 rounded-full ring-1 ring-white/15"
+                    style={{ backgroundColor: opt.swatch }}
+                  />
+                )}
+                <span className="min-w-0 flex-1 truncate text-xs font-medium">{opt.label}</span>
+                {active && <Check size={12} className="shrink-0 text-accent-ink" aria-hidden />}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 字体分组 */}
+      <GroupCard title="字体">
+        <SettingRow label="界面字体" hint="正文、按钮与提交说明">
+          <SelectBox
+            value={uiFont ?? ""}
+            onChange={(v) => setUiFont(v || null)}
+            ariaLabel="界面字体"
+          >
+            {UI_FONT_PRESETS.map((p) => (
+              <option key={p.key ?? "default"} value={p.key ?? ""}>
+                {p.label}
+              </option>
+            ))}
+          </SelectBox>
+        </SettingRow>
+        <SettingRow label="等宽字体" hint="代码差异、分支名与提交哈希">
+          <SelectBox
+            value={monoFont ?? ""}
+            onChange={(v) => setMonoFont(v || null)}
+            ariaLabel="等宽字体"
+          >
+            {MONO_FONT_PRESETS.map((p) => (
+              <option key={p.key ?? "default"} value={p.key ?? ""}>
+                {p.label}
+              </option>
+            ))}
+          </SelectBox>
+        </SettingRow>
+        <div className="flex items-center justify-between bg-bg/45 px-4 py-3 text-xs text-dim">
+          <span>
+            提交图谱是主角 <span className="font-mono text-ink">5d16d09</span> AaBb 与国
+          </span>
+          <span className="font-mono text-[0.625rem] text-faint">实时预览</span>
+        </div>
+      </GroupCard>
+
+      {/* 缩放分组 */}
+      <GroupCard title="大小与缩放">
+        <SettingRow label="字号比例" hint="仅缩放文字，布局尺寸保持稳定">
+          <Stepper
+            value={fontScale}
+            min={FONT_SCALE.min}
+            max={FONT_SCALE.max}
+            onBump={bumpFontScale}
+            onReset={resetFontScale}
+            ariaLabel="字号"
+          />
+        </SettingRow>
+        <SettingRow label="界面缩放" hint="快捷键 Ctrl+= / - / 0">
+          <Stepper
+            value={zoom}
+            min={ZOOM.min}
+            max={ZOOM.max}
+            onBump={bumpZoom}
+            onReset={resetZoom}
+            ariaLabel="缩放"
+          />
+        </SettingRow>
+      </GroupCard>
+    </div>
   );
 }
 
@@ -162,7 +562,6 @@ function Stepper({
   max,
   onBump,
   onReset,
-  hint,
   ariaLabel,
 }: {
   value: number;
@@ -170,31 +569,37 @@ function Stepper({
   max: number;
   onBump: (dir: 1 | -1) => void;
   onReset: () => void;
-  hint?: string;
   ariaLabel: string;
 }) {
   const pct = (v: number) => `${Math.round(v * 100)}%`;
   return (
-    <div className="flex items-center gap-1">
+    <div className="flex items-center gap-1.5">
+      <div className="flex h-8 items-center rounded-lg border border-brd bg-bg/80 p-0.5">
+        <button
+          type="button"
+          className="flex h-6 w-7 items-center justify-center rounded-md text-dim transition-colors hover:bg-hover hover:text-ink disabled:opacity-35"
+          aria-label={`${ariaLabel}减小`}
+          disabled={value <= min}
+          onClick={() => onBump(-1)}
+        >
+          <Minus size={11} aria-hidden />
+        </button>
+        <span className="tnum w-12 text-center font-mono text-xs font-medium text-ink">
+          {pct(value)}
+        </span>
+        <button
+          type="button"
+          className="flex h-6 w-7 items-center justify-center rounded-md text-dim transition-colors hover:bg-hover hover:text-ink disabled:opacity-35"
+          aria-label={`${ariaLabel}增大`}
+          disabled={value >= max}
+          onClick={() => onBump(1)}
+        >
+          <Plus size={11} aria-hidden />
+        </button>
+      </div>
       <button
-        className="btn-ghost icon-btn"
-        aria-label={`${ariaLabel}减小`}
-        disabled={value <= min}
-        onClick={() => onBump(-1)}
-      >
-        <Minus size={12} aria-hidden />
-      </button>
-      <span className="tnum w-11 text-center text-xs font-medium">{pct(value)}</span>
-      <button
-        className="btn-ghost icon-btn"
-        aria-label={`${ariaLabel}增大`}
-        disabled={value >= max}
-        onClick={() => onBump(1)}
-      >
-        <Plus size={12} aria-hidden />
-      </button>
-      <button
-        className="btn-ghost icon-btn"
+        type="button"
+        className="flex h-8 w-8 items-center justify-center rounded-lg text-faint transition-colors hover:bg-hover hover:text-ink disabled:opacity-30"
         aria-label={`${ariaLabel}还原`}
         title="还原 100%"
         disabled={value === 1}
@@ -202,75 +607,12 @@ function Stepper({
       >
         <RotateCcw size={12} aria-hidden />
       </button>
-      {hint && <span className="pl-1 text-[0.65625rem] text-faint">{hint}</span>}
     </div>
   );
 }
 
-function ScaleSection() {
-  const fontScale = useAppearance((s) => s.fontScale);
-  const zoom = useAppearance((s) => s.zoom);
-  const bumpFontScale = useAppearance((s) => s.bumpFontScale);
-  const resetFontScale = useAppearance((s) => s.resetFontScale);
-  const bumpZoom = useAppearance((s) => s.bumpZoom);
-  const resetZoom = useAppearance((s) => s.resetZoom);
-  return (
-    <section className="px-5 pb-1">
-      <SectionTitle label="大小" />
-      <Row label="字号">
-        <Stepper
-          value={fontScale}
-          min={FONT_SCALE.min}
-          max={FONT_SCALE.max}
-          onBump={bumpFontScale}
-          onReset={resetFontScale}
-          ariaLabel="字号"
-          hint="只缩放文字"
-        />
-      </Row>
-      <Row label="缩放">
-        <Stepper
-          value={zoom}
-          min={ZOOM.min}
-          max={ZOOM.max}
-          onBump={bumpZoom}
-          onReset={resetZoom}
-          ariaLabel="缩放"
-          hint="Ctrl+= / - / 0"
-        />
-      </Row>
-    </section>
-  );
-}
+/* ── Tab 3: AI 助手 ───────────────────────────────────────────────────────── */
 
-function OpenTargetSection() {
-  const configured = useRepo((s) => s.config?.default_open_target);
-  const setDefaultOpenTarget = useRepo((s) => s.setDefaultOpenTarget);
-  const current = normalizeOpenTarget(configured);
-  const selectCls =
-    "h-8 min-w-0 flex-1 rounded-lg border border-brd bg-panel2 px-2.5 text-xs text-ink outline-none transition-colors focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)]";
-  return (
-    <section className="px-5 pb-1">
-      <SectionTitle label="外部打开" />
-      <Row label="默认程序">
-        <select
-          value={current}
-          onChange={(e) => void setDefaultOpenTarget(e.target.value as OpenTarget)}
-          className={selectCls}
-          aria-label="默认外部打开程序"
-        >
-          {OPEN_TARGET_OPTIONS.map((opt) => (
-            <option key={opt.value} value={opt.value}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
-      </Row>
-    </section>
-  );
-}
-
-/** 各服务商的官方端点（placeholder 与默认值提示共用） */
 const PROVIDER_HINT: Record<AiProvider, { base: string; models: string[] }> = {
   anthropic: {
     base: "https://api.anthropic.com",
@@ -282,18 +624,10 @@ const PROVIDER_HINT: Record<AiProvider, { base: string; models: string[] }> = {
   },
 };
 
-const inputCls =
-  "h-8 min-w-0 flex-1 rounded-lg border border-brd bg-panel2 px-2.5 font-mono text-xs text-ink outline-none transition-colors placeholder:text-faint focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] disabled:opacity-40";
-const selectCls =
-  "h-8 min-w-0 flex-1 rounded-lg border border-brd bg-panel2 px-2.5 text-xs text-ink outline-none transition-colors focus:border-accent focus:shadow-[0_0_0_3px_var(--accent-soft)] disabled:opacity-40";
+const fieldInputCls =
+  "h-8 w-full rounded-lg border border-brd bg-bg/80 px-3 font-mono text-xs text-ink outline-none transition-colors placeholder:text-faint hover:border-brd-strong focus:border-accent/70 disabled:opacity-40";
 
-/**
- * AI 提交信息生成（ui-spec §4 增补）。
- *
- * 本区是「设置即时生效、无保存按钮」规则的**唯一例外**：API 密钥不可回读，
- * 填错必须能立刻看到错误，所以配置与密钥走同一个显式「保存」。
- */
-function AiSection() {
+function AiTab() {
   const cfg = useAi((s) => s.config);
   const status = useAi((s) => s.status);
   const error = useAi((s) => s.error);
@@ -306,7 +640,6 @@ function AiSection() {
   const [saved, setSaved] = useState(false);
   const [testResult, setTestResult] = useState<"ok" | "fail" | null>(null);
 
-  // 首次拿到配置（hydrate 是异步的）时回填表单
   const hydrated = useRef(false);
   useEffect(() => {
     if (cfg && !hydrated.current) {
@@ -315,7 +648,6 @@ function AiSection() {
     }
   }, [cfg]);
 
-  // 打开设置时清掉上一次的失败（提交卡片的生成错误不该在这里一直挂着红字）
   useEffect(() => {
     useAi.getState().clearError();
   }, []);
@@ -339,151 +671,311 @@ function AiSection() {
 
   const doTest = async () => {
     setTestResult(null);
-    // 用**眼前这套表单值**测，而不是磁盘上已保存的：用户改完还没保存时，
-    // 他期望验证的就是刚填的端点与密钥。
     const ok = await testConnection(form, apiKey.trim() || null);
     setTestResult(ok ? "ok" : "fail");
   };
 
   const hint = PROVIDER_HINT[form.provider];
   const busy = saving || status === "testing";
-  // 已保存的密钥，或刚在输入框里填的（还没保存）都算「有密钥可测」
   const hasAnyKey = !!cfg?.has_key || apiKey.trim().length > 0;
 
   return (
-    <section className="px-5 pb-5">
-      <SectionTitle label="AI 提交信息" />
-      <Row label="启用">
-        <label className="flex cursor-pointer items-center gap-2 text-xs text-dim">
-          <input
-            type="checkbox"
+    <div>
+      {/* 启用开关卡 */}
+      <GroupCard>
+        <SettingRow
+          label="启用 AI 助手"
+          hint="根据暂存改动生成提交信息，并在合并冲突时提供取舍建议（只读、不自动写仓库）"
+        >
+          <Toggle
             checked={form.enabled}
-            onChange={(e) => patch({ enabled: e.target.checked })}
-            className="accent-accent"
+            onChange={(enabled) => patch({ enabled })}
+            ariaLabel="启用 AI 助手"
           />
-          根据暂存改动生成
-        </label>
-      </Row>
+        </SettingRow>
+      </GroupCard>
 
-      <Row label="服务商">
-        <select
-          value={form.provider}
-          onChange={(e) => {
-            const provider = e.target.value as AiProvider;
-            // 切服务商时把模型重置为该家的默认，避免留下另一家的模型名
-            patch({ provider, model: PROVIDER_HINT[provider].models[0], base_url: "" });
-          }}
-          disabled={!form.enabled}
-          className={selectCls}
-          aria-label="服务商"
+      {/* 像素级对齐的模型与端点表单 */}
+      <GroupCard title="模型与端点">
+        <div className="space-y-3.5 p-4">
+          <FormGridRow label="服务商">
+            <SelectBox
+              value={form.provider}
+              onChange={(v) => {
+                const provider = v as AiProvider;
+                patch({ provider, model: PROVIDER_HINT[provider].models[0], base_url: "" });
+              }}
+              disabled={!form.enabled}
+              ariaLabel="服务商"
+              className="w-full"
+            >
+              <option value="anthropic">Anthropic</option>
+              <option value="openai">OpenAI 兼容</option>
+            </SelectBox>
+          </FormGridRow>
+
+          <FormGridRow label="Base URL">
+            <input
+              value={form.base_url}
+              onChange={(e) => patch({ base_url: e.target.value })}
+              disabled={!form.enabled}
+              placeholder={hint.base}
+              spellCheck={false}
+              className={fieldInputCls}
+              aria-label="Base URL"
+            />
+          </FormGridRow>
+
+          <FormGridRow label="模型">
+            <input
+              value={form.model}
+              onChange={(e) => patch({ model: e.target.value })}
+              disabled={!form.enabled}
+              list="ai-models"
+              spellCheck={false}
+              className={fieldInputCls}
+              aria-label="模型"
+            />
+            <datalist id="ai-models">
+              {hint.models.map((m) => (
+                <option key={m} value={m} />
+              ))}
+            </datalist>
+          </FormGridRow>
+
+          <FormGridRow label="输出语言">
+            <SelectBox
+              value={form.language}
+              onChange={(v) => patch({ language: v as AiLanguage })}
+              disabled={!form.enabled}
+              ariaLabel="生成语言"
+              className="w-full"
+            >
+              <option value="auto">跟随仓库历史</option>
+              <option value="zh">简体中文</option>
+              <option value="en">English</option>
+            </SelectBox>
+          </FormGridRow>
+
+          <FormGridRow label="API 密钥">
+            <input
+              type="password"
+              value={apiKey}
+              onChange={(e) => {
+                setApiKey(e.target.value);
+                setSaved(false);
+              }}
+              disabled={!form.enabled}
+              placeholder={cfg?.has_key ? "已安全保存（留空则保持不变）" : "粘贴 API 密钥"}
+              autoComplete="off"
+              className={fieldInputCls}
+              aria-label="API 密钥"
+            />
+          </FormGridRow>
+        </div>
+      </GroupCard>
+
+      {/* 安全提示 */}
+      <div className="mb-5 flex items-start gap-2.5 rounded-xl border border-brd-soft bg-panel2/30 px-3.5 py-2.5 text-[0.6875rem] leading-relaxed text-faint">
+        <ShieldCheck size={14} className="mt-0.5 shrink-0 text-dim" aria-hidden />
+        <span>
+          密钥仅存入系统凭据库（Windows 凭据管理器 / macOS 钥匙串 / Linux Secret Service），不写入配置文件、不回传界面。
+        </span>
+      </div>
+
+      {/* 操作栏 */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => void doSave()}
+          disabled={busy}
+          className="btn-primary h-8 px-4"
         >
-          <option value="anthropic">Anthropic</option>
-          <option value="openai">OpenAI 兼容</option>
-        </select>
-      </Row>
-
-      <Row label="Base URL">
-        <input
-          value={form.base_url}
-          onChange={(e) => patch({ base_url: e.target.value })}
-          disabled={!form.enabled}
-          placeholder={hint.base}
-          spellCheck={false}
-          className={inputCls}
-          aria-label="Base URL"
-        />
-      </Row>
-
-      <Row label="模型">
-        <input
-          value={form.model}
-          onChange={(e) => patch({ model: e.target.value })}
-          disabled={!form.enabled}
-          list="ai-models"
-          spellCheck={false}
-          className={inputCls}
-          aria-label="模型"
-        />
-        <datalist id="ai-models">
-          {hint.models.map((m) => (
-            <option key={m} value={m} />
-          ))}
-        </datalist>
-      </Row>
-
-      <Row label="语言">
-        <select
-          value={form.language}
-          onChange={(e) => patch({ language: e.target.value as AiLanguage })}
-          disabled={!form.enabled}
-          className={selectCls}
-          aria-label="生成语言"
-        >
-          <option value="auto">跟随仓库历史</option>
-          <option value="zh">简体中文</option>
-          <option value="en">English</option>
-        </select>
-      </Row>
-
-      <Row label="API 密钥">
-        <input
-          type="password"
-          value={apiKey}
-          onChange={(e) => {
-            setApiKey(e.target.value);
-            setSaved(false);
-          }}
-          disabled={!form.enabled}
-          placeholder={cfg?.has_key ? "已保存（留空则不改）" : "粘贴密钥"}
-          autoComplete="off"
-          className={inputCls}
-          aria-label="API 密钥"
-        />
-      </Row>
-
-      <p className="mt-1 text-[0.625rem] leading-relaxed text-faint">
-        密钥存进系统凭据库（Windows 凭据管理器 / macOS 钥匙串 / Linux Secret Service），
-        不写进配置文件、不回传界面。
-      </p>
-
-      <div className="mt-2.5 flex flex-wrap items-center gap-2">
-        <button onClick={() => void doSave()} disabled={busy} className="btn-primary h-8 px-3">
           {saving ? <LoaderCircle size={12} className="animate-spin" aria-hidden /> : null}
-          保存
+          保存配置
         </button>
         <button
+          type="button"
           onClick={() => void doTest()}
           disabled={busy || !hasAnyKey}
           title={hasAnyKey ? "发一次极小的请求验证密钥与端点" : "先填写或保存密钥"}
-          className="btn-ghost h-8"
+          className="btn-ghost h-8 border border-brd bg-panel2/50 px-3.5 hover:bg-panel2"
         >
           {status === "testing" && <LoaderCircle size={12} className="animate-spin" aria-hidden />}
           测试连接
         </button>
         {cfg?.has_key && (
           <button
+            type="button"
             onClick={() => void saveConfig(form, null, true).then(() => setSaved(true))}
             disabled={busy}
-            className="btn-ghost h-8 text-bad"
+            className="btn-ghost h-8 text-bad hover:bg-bad-soft"
           >
             清除密钥
           </button>
         )}
-        <span className="ml-auto text-[0.625rem] text-faint">
-          {saved ? "已保存" : testResult === "ok" ? "连接正常" : ""}
+        <span className="ml-auto text-xs">
+          {saved ? (
+            <span className="text-ok">已保存</span>
+          ) : testResult === "ok" ? (
+            <span className="text-ok">连接正常</span>
+          ) : null}
         </span>
       </div>
 
       {(error || testResult === "fail") && (
-        <p className="mt-2 rounded-lg border border-bad/30 bg-bad-soft px-2.5 py-1.5 text-[0.65625rem] leading-relaxed text-bad">
+        <p className="mt-3 rounded-xl border border-bad/25 bg-bad-soft px-3.5 py-2.5 text-xs leading-relaxed text-bad">
           {error ? aiErrorText(error) : "连接失败，请检查密钥与端点"}
         </p>
       )}
-    </section>
+    </div>
   );
 }
 
-/** 后端视图 → 表单（丢掉 has_key，它不参与编辑） */
+/* ── Tab 4: 关于 ──────────────────────────────────────────────────────────── */
+
+const FEATURES = [
+  {
+    icon: Terminal,
+    title: "真实 Git CLI 引擎",
+    desc: "直接调用系统 git 进程，完整继承本机 gitconfig、hooks 与凭据助手",
+  },
+  {
+    icon: GitBranch,
+    title: "高性能虚拟图谱",
+    desc: "视口级 Canvas 分支连线与虚拟列表，大仓库万级提交依然丝滑流畅",
+  },
+  {
+    icon: Lock,
+    title: "本地优先与零遥测",
+    desc: "全部仓库数据仅在本地处理，API 密钥直存操作系统原生凭据库",
+  },
+  {
+    icon: Cpu,
+    title: "轻量原生桌面架构",
+    desc: "基于 Tauri 2 + Rust + React 19 构建，启动迅速且内存占用克制",
+  },
+];
+
+const SHORTCUTS: Array<{ keys: string[]; label: string }> = [
+  { keys: ["Ctrl", "K"], label: "打开快速命令面板" },
+  { keys: ["Ctrl", "↵"], label: "在改动区提交暂存内容" },
+  { keys: ["↑", "↓"], label: "在历史图谱中上下切换提交（也支持 J / K）" },
+  { keys: ["Ctrl", "+ / - / 0"], label: "放大、缩小或还原界面缩放比例" },
+];
+
+function AboutTab() {
+  const [copied, setCopied] = useState(false);
+
+  const copyDiagnostics = () => {
+    const info = `FumiGit v${APP_VERSION}\nIdentifier: com.fumigit.app\nRuntime: Tauri 2 · Rust · React 19`;
+    void navigator.clipboard?.writeText(info).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    });
+  };
+
+  return (
+    <div>
+      {/* 品牌名片卡 */}
+      <div className="mb-6 flex items-center gap-4 rounded-2xl border border-brd-soft bg-panel2/45 p-5">
+        <img
+          src={logo}
+          alt=""
+          className="h-14 w-14 shrink-0 rounded-2xl shadow-md ring-1 ring-brd-strong"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2.5">
+            <h4 className="text-lg font-semibold leading-none tracking-[-0.03em] text-ink">
+              FumiGit
+            </h4>
+            <span className="rounded-full border border-brd bg-bg/80 px-2 py-0.5 font-mono text-[0.625rem] font-medium text-dim">
+              v{APP_VERSION}
+            </span>
+          </div>
+          <p className="mt-1.5 text-xs text-dim">
+            面向开发者的开源 Git 可视化工作台 —— 以提交图谱为主角，轻盈、克制、本地优先。
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={copyDiagnostics}
+          className="btn-ghost shrink-0 border border-brd bg-bg/70 px-3 text-[0.6875rem] hover:bg-panel2"
+          title="复制版本与架构信息"
+        >
+          {copied ? <Check size={12} className="text-ok" aria-hidden /> : <Copy size={12} aria-hidden />}
+          {copied ? "已复制" : "复制信息"}
+        </button>
+      </div>
+
+      {/* 架构与特性 2x2 网格 */}
+      <div className="mb-6">
+        <h4 className="section-label mb-2.5 px-0.5">设计理念</h4>
+        <div className="grid grid-cols-2 gap-2.5">
+          {FEATURES.map((f) => {
+            const Icon = f.icon;
+            return (
+              <div
+                key={f.title}
+                className="rounded-xl border border-brd-soft bg-panel2/30 p-3.5"
+              >
+                <div className="mb-1.5 flex items-center gap-2">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-bg/80 text-ink ring-1 ring-brd-soft">
+                    <Icon size={12} aria-hidden />
+                  </span>
+                  <span className="text-xs font-semibold text-ink">{f.title}</span>
+                </div>
+                <p className="text-[0.6875rem] leading-relaxed text-faint">{f.desc}</p>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 常用快捷键速查 */}
+      <GroupCard title="常用快捷键">
+        {SHORTCUTS.map((s) => (
+          <div
+            key={s.label}
+            className="flex items-center justify-between gap-4 px-4 py-2.5 text-xs"
+          >
+            <span className="flex items-center gap-2 text-dim">
+              <Keyboard size={12} className="shrink-0 text-faint" aria-hidden />
+              {s.label}
+            </span>
+            <span className="flex shrink-0 items-center gap-1">
+              {s.keys.map((k) => (
+                <kbd
+                  key={k}
+                  className="rounded-md border border-brd bg-bg/80 px-1.5 py-0.5 font-mono text-[0.625rem] text-ink"
+                >
+                  {k}
+                </kbd>
+              ))}
+            </span>
+          </div>
+        ))}
+      </GroupCard>
+
+      {/* 底部元信息 */}
+      <div className="mt-5 flex items-center justify-between px-0.5 font-mono text-[0.625rem] text-faint">
+        <span>com.fumigit.app</span>
+        <span>Tauri 2 · Rust · React 19</span>
+      </div>
+    </div>
+  );
+}
+
+/** 固定宽度标签列，确保右侧所有输入框/下拉框左缘像素级对齐 */
+function FormGridRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="grid grid-cols-[84px_1fr] items-center gap-3">
+      <span className="text-xs text-dim">{label}</span>
+      <div className="min-w-0">{children}</div>
+    </div>
+  );
+}
+
 function toForm(view: AiConfigView | null): AiConfig {
   if (!view) {
     return {

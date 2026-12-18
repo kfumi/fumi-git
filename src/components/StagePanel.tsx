@@ -90,21 +90,20 @@ export function CommitDetailPanel() {
           {detail.body}
         </p>
       )}
-      {/* 作者 / 时间 / 提交号做成一张紧凑的「规格卡」：信息密度高，但不散 */}
-      <div className="mb-3 flex items-center gap-2.5 rounded-lg border border-brd-soft bg-panel2/50 p-2.5">
+      {/* 作者 / 时间 / 提交号 */}
+      <div className="mb-3.5 flex items-center gap-2.5 rounded-lg bg-panel2/60 p-2.5">
         <span
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] font-mono text-[0.6875rem] font-medium"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full font-mono text-[0.6875rem] font-medium"
           style={{
-            background: tint + "1f",
+            background: tint + "22",
             color: tint,
-            boxShadow: `inset 0 0 0 1px ${tint}33`,
           }}
           aria-hidden
         >
           {meta.author_name.slice(0, 1)}
         </span>
         <div className="min-w-0">
-          <div className="truncate text-xs font-medium">{meta.author_name}</div>
+          <div className="truncate text-xs font-medium text-ink">{meta.author_name}</div>
           <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[0.625rem] text-faint">
             <span className="tnum" title={absTime(meta.time)}>
               {absTime(meta.time)}
@@ -116,23 +115,25 @@ export function CommitDetailPanel() {
           </div>
         </div>
       </div>
-      <div className="mb-3 flex flex-wrap gap-1.5">
-        <RefChips refs={meta.refs} />
-      </div>
+      {meta.refs.length > 0 && (
+        <div className="mb-3 flex flex-wrap gap-1.5">
+          <RefChips refs={meta.refs} />
+        </div>
+      )}
       {meta.parents.length > 1 && (
         <p className="tnum mb-3 font-mono text-[0.65625rem] text-faint">
           父提交：{meta.parents.map((p) => p.slice(0, 7)).join("、")}
         </p>
       )}
 
-      <div className="mb-1.5 flex items-center justify-between text-[0.59375rem] tracking-[0.12em] text-faint">
-        <span>文件</span>
-        <span className="tnum font-mono tracking-normal">
+      <div className="mb-1.5 flex items-center justify-between px-1 text-[0.6875rem] font-medium text-faint">
+        <span>变更文件</span>
+        <span className="tnum font-mono text-[0.625rem] font-normal">
           {detail.files.length} 个 · <span className="text-ok">+{totalAdd}</span>{" "}
           <span className="text-bad">−{totalDel}</span>
         </span>
       </div>
-      <div className="overflow-hidden rounded-xl border border-brd bg-panel2/60">
+      <div className="space-y-0.5">
         {detail.files.map((f) => (
           <FileRow
             key={f.path + (f.old_path ?? "")}
@@ -174,17 +175,11 @@ export function FileRow({
       onClick={onClick}
       onContextMenu={onContextMenu}
       className={
-        "relative flex h-8 items-center gap-2 border-b border-brd-soft px-3 text-xs transition-colors last:border-b-0 " +
+        "flex h-8 items-center gap-2 rounded-md px-2 text-xs transition-colors " +
         (onClick ? "cursor-pointer " : "") +
-        (active ? "bg-sel-strong" : "hover:bg-hover")
+        (active ? "bg-accent-soft text-ink" : "hover:bg-hover")
       }
     >
-      {active && (
-        <span
-          aria-hidden
-          className="absolute bottom-1.5 left-0 top-1.5 w-[2px] rounded-full bg-accent"
-        />
-      )}
       <StatusBadge s={file.status} />
       {file.old_path && (
         <span className="max-w-[30%] shrink-0 truncate font-mono text-[0.65625rem] text-faint line-through">
@@ -668,11 +663,11 @@ export function ChangesPanel() {
           onClose={() => setRowMenu(null)}
         />
       )}
-      <div className="shrink-0 border-t border-brd bg-panel px-3 pb-3 pt-2.5">
-        {/* 提交框做成一张「写」的卡片：标题行 + 无边框输入区，焦点由整卡描边承担 */}
-        <div className="overflow-hidden rounded-xl border border-brd bg-panel2/60 transition-colors focus-within:border-accent focus-within:shadow-[0_0_0_3px_var(--accent-soft)]">
-          <div className="flex items-center justify-between gap-2 border-b border-brd-soft px-3 py-1.5 text-[0.59375rem] tracking-[0.12em] text-faint">
-            <span className="shrink-0">{amend ? "修正提交信息" : "提交信息"}</span>
+      <div className="shrink-0 border-t border-brd-soft bg-panel px-3 pb-3 pt-2.5">
+        {/* 提交卡片：极简聚焦输入框 */}
+        <div className="overflow-hidden rounded-xl border border-brd bg-bg/70 transition-all focus-within:border-accent/60 focus-within:bg-bg focus-within:shadow-[0_0_0_3px_var(--accent-soft)]">
+          <div className="flex items-center justify-between gap-2 border-b border-brd-soft px-3 py-1.5 text-[0.65625rem] text-faint">
+            <span className="shrink-0 font-medium">{amend ? "修正提交信息" : "提交信息"}</span>
             <div className="flex min-w-0 items-center gap-2">
               {draftBeforeAi !== null && !generating && (
                 <button
@@ -778,9 +773,9 @@ export function ChangesPanel() {
               )}
               {amend ? "修正上次提交" : `提交到 ${status.branch}`}
             </span>
-            <span className="flex items-center gap-0.5 font-mono text-[0.5625rem] font-normal text-white/65">
+            <span className="flex items-center gap-0.5 font-mono text-[0.5625rem] font-normal opacity-65">
               Ctrl
-              <span className="rounded-[3px] border border-white/20 bg-white/10 px-1">↵</span>
+              <span className="rounded-[3px] border border-current/25 bg-current/10 px-1">↵</span>
             </span>
           </button>
           <span className="tnum ml-auto shrink-0 font-mono text-[0.59375rem] text-faint">
@@ -824,16 +819,10 @@ function WorkRow({
       onClick={onSelect}
       onContextMenu={onContextMenu}
       className={
-        "group relative flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-xs transition-colors " +
-        (selected || active ? "bg-sel-strong" : "hover:bg-hover")
+        "group flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-xs transition-colors " +
+        (selected || active ? "bg-accent-soft text-ink" : "hover:bg-hover")
       }
     >
-      {(selected || active) && (
-        <span
-          aria-hidden
-          className="absolute bottom-1.5 left-0 top-1.5 w-[2px] rounded-full bg-accent"
-        />
-      )}
       <StatusBadge s={file.status} />
       <span
         className="min-w-0 truncate font-mono text-[0.6875rem] text-dim"

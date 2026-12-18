@@ -434,19 +434,17 @@ export function Sidebar() {
               }}
               title={e.message}
               className={
-                "relative flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs transition-colors " +
+                "flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs transition-colors " +
                 (stashView?.index === e.index
-                  ? "bg-sel-strong text-ink"
+                  ? "bg-accent-soft font-medium text-ink"
                   : "text-dim hover:bg-hover hover:text-ink")
               }
             >
-              {stashView?.index === e.index && (
-                <span
-                  aria-hidden
-                  className="absolute left-0 top-1/2 h-3 w-[2px] -translate-y-1/2 rounded-full bg-accent"
-                />
-              )}
-              <Archive size={11} aria-hidden className="shrink-0 text-faint" />
+              <Archive
+                size={11}
+                aria-hidden
+                className={"shrink-0 " + (stashView?.index === e.index ? "text-accent-ink" : "text-faint")}
+              />
               <span className="truncate">{e.message}</span>
               <span className="tnum ml-auto shrink-0 font-mono text-[0.59375rem] text-faint">
                 {relTime(e.time)}
@@ -728,20 +726,13 @@ function BranchRow({
       onContextMenu={onContextMenu}
       title={fullName + " → " + tip.slice(0, 7)}
       className={
-        "relative flex h-7 w-full items-center gap-1.5 rounded-md pr-2 text-left text-xs transition-colors " +
+        "flex h-7 w-full items-center gap-1.5 rounded-md pr-2 text-left text-xs transition-colors " +
         (indent ? "pl-7" : "pl-2") +
         (current
-          ? " bg-accent-soft font-medium text-ink hover:bg-sel-strong"
+          ? " bg-accent-soft font-medium text-ink"
           : " text-dim hover:bg-hover hover:text-ink")
       }
     >
-      {/* 当前分支：左缘朱砂细条 + 图标着色，比整行反白更安静 */}
-      {current && (
-        <span
-          aria-hidden
-          className="absolute left-0 top-1/2 h-3 w-[2px] -translate-y-1/2 rounded-full bg-accent"
-        />
-      )}
       <GitBranch
         size={11}
         aria-hidden
@@ -790,19 +781,13 @@ function WorktreeRow({
         (stale ? `\n失效：${entry.prunable}` : "")
       }
       className={
-        "relative flex h-7 w-full items-center gap-1.5 rounded-md pl-2 pr-2 text-left text-xs transition-colors " +
+        "flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs transition-colors " +
         (entry.current
-          ? " bg-accent-soft font-medium text-ink hover:bg-sel-strong"
+          ? " bg-accent-soft font-medium text-ink"
           : " text-dim hover:bg-hover hover:text-ink") +
         (stale ? " opacity-60" : "")
       }
     >
-      {entry.current && (
-        <span
-          aria-hidden
-          className="absolute left-0 top-1/2 h-3 w-[2px] -translate-y-1/2 rounded-full bg-accent"
-        />
-      )}
       <Folder
         size={11}
         aria-hidden

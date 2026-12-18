@@ -16,13 +16,7 @@ const ICON: Record<Toast["kind"], typeof CircleCheck> = {
 const ICON_COLOR: Record<Toast["kind"], string> = {
   ok: "text-ok",
   err: "text-bad",
-  busy: "text-dim animate-spin",
-};
-
-const EDGE: Record<Toast["kind"], string> = {
-  ok: "bg-ok",
-  err: "bg-bad",
-  busy: "bg-accent",
+  busy: "text-accent-ink animate-spin",
 };
 
 function ToastItem({ toast }: { toast: Toast }) {
@@ -57,11 +51,10 @@ function ToastItem({ toast }: { toast: Toast }) {
       onMouseLeave={resume}
       title={toast.text}
       className={
-        "pointer-events-auto relative flex w-full items-start gap-2.5 overflow-hidden rounded-[10px] border border-brd bg-panel/95 px-3 py-2.5 text-xs shadow-card backdrop-blur-md " +
+        "pointer-events-auto relative flex w-full items-start gap-2.5 overflow-hidden rounded-xl border border-brd bg-panel/95 px-3.5 py-2.5 text-xs shadow-card backdrop-blur-xl " +
         (leaving ? "toast-leave" : "toast-enter")
       }
     >
-      <span className={`absolute inset-y-0 left-0 w-[2px] ${EDGE[toast.kind]}`} aria-hidden />
       <Icon size={15} className={`mt-px shrink-0 ${ICON_COLOR[toast.kind]}`} aria-hidden />
       <span className="min-w-0 flex-1 break-words leading-relaxed text-ink line-clamp-3">
         {toast.text}

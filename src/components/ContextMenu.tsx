@@ -110,10 +110,10 @@ function MenuRows({
           <div
             key={i}
             role="separator"
-            className="mx-3 my-1.5 h-px bg-gradient-to-r from-transparent via-brd to-transparent"
+            className="mx-2 my-1 h-px bg-brd-soft"
           />
         ) : isHeader(item) ? (
-          <div key={i} role="presentation" className="section-label px-3 pb-1 pt-2 text-[0.59375rem]">
+          <div key={i} role="presentation" className="section-label px-2.5 pb-1 pt-2 text-[0.625rem]">
             {item.label}
           </div>
         ) : item.disabled ? (
@@ -123,7 +123,7 @@ function MenuRows({
             disabled
             role="menuitem"
             title={item.title}
-            className="flex h-8 w-full items-center gap-2 px-3 text-left text-xs text-dim opacity-40"
+            className="flex h-7 w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs text-dim opacity-40"
           >
             {showCheck && checkSlot(item)}
             {item.icon}
@@ -150,7 +150,7 @@ function MenuRows({
             }}
             onContextMenu={(e) => item.onContextMenu?.(e.clientX, e.clientY)}
             className={
-              "flex h-8 w-full items-center gap-2 px-3 text-left text-xs transition-colors " +
+              "flex h-7 w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs transition-colors " +
               (item.danger
                 ? "text-bad hover:bg-bad-soft"
                 : "text-dim hover:bg-hover hover:text-ink")
@@ -181,7 +181,7 @@ function MenuRows({
 }
 
 const PANEL_CLASS =
-  "menu-in fixed z-50 max-h-[70vh] min-w-[168px] overflow-y-auto rounded-[10px] border border-brd bg-panel py-1.5 shadow-card";
+  "menu-in fixed z-50 max-h-[70vh] min-w-[168px] overflow-y-auto rounded-xl border border-brd bg-panel/95 p-1 shadow-card backdrop-blur-xl";
 
 export function ContextMenu({
   x,

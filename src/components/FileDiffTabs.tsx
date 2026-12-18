@@ -19,15 +19,15 @@ export function FileDiffTabs() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-panel">
-      <div className="flex h-9 shrink-0 items-stretch overflow-x-auto border-b border-brd bg-panel pr-8">
+      <div className="flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-brd-soft bg-panel pl-2.5 pr-9">
         {openFiles.map((path) => (
           <div
             key={path}
             className={
-              "flex shrink-0 items-center border-r border-brd-soft pl-3 pr-1.5 text-[0.6875rem] transition-colors " +
+              "flex h-7 shrink-0 items-center rounded-md pl-2.5 pr-1 text-[0.6875rem] transition-colors " +
               (path === active
-                ? "bg-panel2 text-ink shadow-[inset_0_2px_0_var(--accent)]"
-                : "text-faint hover:bg-hover/50 hover:text-dim")
+                ? "bg-panel2 font-medium text-ink shadow-[inset_0_0_0_1px_var(--border)]"
+                : "text-faint hover:bg-hover hover:text-dim")
             }
           >
             <button
@@ -39,11 +39,11 @@ export function FileDiffTabs() {
             </button>
             <button
               onClick={() => closeDetailFile(path)}
-              className="ml-1 rounded-[4px] p-0.5 transition-colors hover:bg-hover hover:text-ink"
+              className="ml-0.5 rounded p-0.5 transition-colors hover:bg-hover hover:text-ink"
               aria-label={`关闭 ${path}`}
               title="关闭"
             >
-              <X size={11} aria-hidden />
+              <X size={10} aria-hidden />
             </button>
           </div>
         ))}
@@ -76,7 +76,7 @@ export function WorkDiffView() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-panel">
-      <div className="etched flex h-10 shrink-0 items-center gap-2 border-b border-brd bg-panel py-0 pl-3 pr-9">
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-brd-soft bg-panel py-0 pl-3 pr-9">
         <span
           className={
             "rounded-[4px] px-1.5 py-0.5 font-mono text-[0.5625rem] font-medium tracking-wide " +
@@ -115,7 +115,7 @@ export function StashDiffView() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-panel">
-      <div className="etched flex h-10 shrink-0 items-center gap-2 border-b border-brd bg-panel py-0 pl-3 pr-9">
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-brd-soft bg-panel py-0 pl-3 pr-9">
         <span className="rounded-[4px] bg-accent-soft px-1.5 py-0.5 font-mono text-[0.5625rem] font-medium tracking-wide text-accent-ink">
           stash@{`{${stashView.index}}`}
         </span>

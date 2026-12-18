@@ -55,10 +55,8 @@ export function OpenTargetButton() {
     <div
       ref={groupRef}
       className={
-        "flex h-8 shrink-0 items-center overflow-hidden rounded-lg border bg-panel2 transition-colors " +
-        (menuPos
-          ? "border-accent shadow-[0_0_0_3px_var(--accent-soft)]"
-          : "border-brd hover:border-brd-strong")
+        "flex h-7 shrink-0 items-center overflow-hidden rounded-md transition-colors " +
+        (menuPos ? "bg-accent-soft" : "hover:bg-hover")
       }
     >
       <button
@@ -66,9 +64,9 @@ export function OpenTargetButton() {
         onClick={() => launch(defaultTarget, false)}
         title={`用 ${defaultOption.label} 打开仓库`}
         aria-label={`用 ${defaultOption.label} 打开仓库`}
-        className="flex h-full w-8 items-center justify-center transition-colors hover:bg-hover"
+        className="flex h-full w-7 items-center justify-center rounded-l-md transition-colors hover:bg-hover"
       >
-        <DefaultIcon className="h-4 w-4" />
+        <DefaultIcon className="h-3.5 w-3.5" />
       </button>
       <button
         type="button"
@@ -77,10 +75,10 @@ export function OpenTargetButton() {
         aria-label="选择打开方式"
         aria-haspopup="menu"
         aria-expanded={menuPos !== null}
-        className="flex h-full w-6 items-center justify-center border-l border-brd text-faint transition-colors hover:bg-hover hover:text-ink"
+        className="flex h-full w-4 items-center justify-center rounded-r-md text-faint transition-colors hover:bg-hover hover:text-ink"
       >
         <ChevronDown
-          size={11}
+          size={10}
           aria-hidden
           className={"transition-transform duration-150 " + (menuPos ? "rotate-180" : "")}
         />

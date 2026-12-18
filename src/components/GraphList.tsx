@@ -346,15 +346,15 @@ export function GraphList() {
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      {/* 表头：给图谱右侧的三列数据一个「表」的骨架，密度更专业 */}
+    <div className="flex h-full min-h-0 flex-col bg-bg">
+      {/* 表头：极简低对比列标题，让提交图谱成为绝对主角 */}
       <div
-        className="relative flex h-7 shrink-0 items-center border-b border-brd-soft bg-panel pr-3.5 text-[0.625rem] tracking-[0.12em] text-faint"
+        className="relative flex h-7 shrink-0 items-center border-b border-brd-soft bg-bg pr-4 text-[0.6875rem] font-medium text-faint"
         style={{ paddingLeft: graphW + 16 }}
         aria-hidden
       >
-        <span className="absolute left-3 top-1/2 -translate-y-1/2">图谱</span>
-        <div className="grid w-full grid-cols-[1fr_76px_112px_56px] items-center gap-[10px]">
+        <span className="absolute left-3.5 top-1/2 -translate-y-1/2">图谱</span>
+        <div className="grid w-full grid-cols-[1fr_84px_112px_58px] items-center gap-3">
           <span>提交</span>
           <span>作者</span>
           <span className="text-right">时间</span>
@@ -468,15 +468,15 @@ function CommitRow({
       onContextMenu={onContextMenu}
       style={{ top, height: ROW_H, paddingLeft: graphW + 16 }}
       className={
-        "absolute left-0 right-0 grid cursor-pointer grid-cols-[1fr_76px_112px_56px] items-center gap-[10px] overflow-hidden pr-3.5 transition-colors " +
+        "absolute left-0 right-0 grid cursor-pointer grid-cols-[1fr_84px_112px_58px] items-center gap-3 overflow-hidden pr-4 transition-colors " +
         (selected ? "bg-sel-strong" : compared ? "bg-sel" : "hover:bg-hover")
       }
     >
-      {/* 选中行左缘朱砂细条：在图形画布的留白里，不与连线抢空间 */}
+      {/* 选中行左缘指示条 */}
       {selected && (
         <span
           aria-hidden
-          className="absolute bottom-2 left-0 top-2 w-[2px] rounded-full bg-accent"
+          className="absolute bottom-2 left-0 top-2 w-[2.5px] rounded-r-full bg-accent"
         />
       )}
       {/* IDEA 式两行：主题独占一行；ref 徽章固定第二行（无引用时不占位，不再与标题互相挤压） */}
@@ -492,16 +492,15 @@ function CommitRow({
         )}
       </div>
       <div
-        className="flex min-w-0 items-center gap-2 text-[0.71875rem] text-dim"
+        className="flex min-w-0 items-center gap-1.5 text-[0.71875rem] text-dim"
         title={commit.author_name}
       >
-        {/* 方角头像：低饱和小方块 + 同色描边，比纯色圆形安静，也更像数据列 */}
+        {/* 柔和圆形首字母徽章 */}
         <span
-          className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] font-mono text-[0.59375rem] font-medium"
+          className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full font-mono text-[0.59375rem] font-medium"
           style={{
-            background: tint + "1f",
+            background: tint + "22",
             color: tint,
-            boxShadow: `inset 0 0 0 1px ${tint}33`,
           }}
           aria-hidden
         >

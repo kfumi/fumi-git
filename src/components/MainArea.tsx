@@ -14,8 +14,8 @@ export function MainArea() {
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="etched flex h-10 shrink-0 items-stretch gap-1 border-b border-brd bg-panel px-2.5">
+    <div className="flex h-full min-h-0 flex-col bg-bg">
+      <div className="flex h-10 shrink-0 items-center gap-1 border-b border-brd-soft bg-bg px-3">
         <TabBtn
           active={tab === "changes"}
           onClick={() => setMainTab("changes")}
@@ -63,8 +63,10 @@ function TabBtn({
       onClick={onClick}
       aria-current={active ? "page" : undefined}
       className={
-        "relative flex items-center gap-1.5 px-2.5 text-xs transition-colors " +
-        (active ? "font-semibold text-ink" : "text-dim hover:text-ink")
+        "flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors " +
+        (active
+          ? "bg-panel2 font-medium text-ink shadow-[inset_0_0_0_1px_var(--border)]"
+          : "text-dim hover:bg-hover hover:text-ink")
       }
     >
       <span className={active ? "text-accent-ink" : "text-faint"}>{icon}</span>
@@ -77,13 +79,6 @@ function TabBtn({
       >
         {count}
       </span>
-      {/* 底部 2px 朱砂下划线：编辑器式 tab，比药丸底色更克制 */}
-      {active && (
-        <span
-          aria-hidden
-          className="absolute inset-x-1 bottom-0 h-[2px] rounded-full bg-accent"
-        />
-      )}
     </button>
   );
 }

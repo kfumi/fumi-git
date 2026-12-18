@@ -258,17 +258,17 @@ export function DiffView({
   };
 
   return (
-    <div className="overflow-hidden rounded-lg border border-brd-soft bg-panel2/40">
+    <div className="overflow-hidden rounded-xl border border-brd bg-bg">
       {/* Diff 控制条：行内/并排 · 词级高亮 · 忽略空白 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-brd-soft bg-panel px-2.5 py-1.5">
-        <div className="flex items-center gap-1 rounded-md border border-brd bg-panel2 p-0.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-brd-soft bg-panel/70 px-2.5 py-1.5">
+        <div className="flex items-center gap-0.5 rounded-md bg-panel2 p-0.5">
           <button
             onClick={() => setDiffMode("unified")}
             className={
               "flex h-5 items-center gap-1 rounded-[4px] px-2 text-[0.65625rem] transition-colors " +
               (diffMode === "unified"
-                ? "bg-accent-soft font-medium text-accent-ink"
-                : "text-dim hover:bg-hover hover:text-ink")
+                ? "bg-panel font-medium text-ink shadow-xs"
+                : "text-dim hover:text-ink")
             }
             title="行内对比（Unified）"
           >
@@ -280,8 +280,8 @@ export function DiffView({
             className={
               "flex h-5 items-center gap-1 rounded-[4px] px-2 text-[0.65625rem] transition-colors " +
               (diffMode === "split"
-                ? "bg-accent-soft font-medium text-accent-ink"
-                : "text-dim hover:bg-hover hover:text-ink")
+                ? "bg-panel font-medium text-ink shadow-xs"
+                : "text-dim hover:text-ink")
             }
             title="并排对比（Side-by-Side）"
           >
@@ -290,14 +290,14 @@ export function DiffView({
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           <button
             onClick={() => setDiffWordHighlight(!diffWordHighlight)}
             className={
-              "flex h-6 items-center gap-1 rounded-md border px-2 text-[0.65625rem] transition-colors " +
+              "flex h-6 items-center gap-1 rounded-md px-2 text-[0.65625rem] transition-colors " +
               (diffWordHighlight
-                ? "border-accent/40 bg-accent-soft text-accent-ink"
-                : "border-brd bg-panel2 text-dim hover:bg-hover hover:text-ink")
+                ? "bg-accent-soft font-medium text-accent-ink"
+                : "text-dim hover:bg-hover hover:text-ink")
             }
             title="切换行内词级差异高亮"
           >
@@ -308,10 +308,10 @@ export function DiffView({
             <button
               onClick={() => void setDiffIgnoreWhitespace(!diffIgnoreWhitespace)}
               className={
-                "flex h-6 items-center gap-1 rounded-md border px-2 text-[0.65625rem] transition-colors " +
+                "flex h-6 items-center gap-1 rounded-md px-2 text-[0.65625rem] transition-colors " +
                 (diffIgnoreWhitespace
-                  ? "border-accent/40 bg-accent-soft text-accent-ink"
-                  : "border-brd bg-panel2 text-dim hover:bg-hover hover:text-ink")
+                  ? "bg-accent-soft font-medium text-accent-ink"
+                  : "text-dim hover:bg-hover hover:text-ink")
               }
               title="忽略空白字符差异（git diff -w）"
             >

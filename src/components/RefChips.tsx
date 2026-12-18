@@ -1,4 +1,4 @@
-// ref 徽章：HEAD / 本地分支 / 远程 / 标签 四种样式（定稿见 ui-spec）。
+// ref 徽章：HEAD / 本地分支 / 远程 / 标签 四种样式。
 // 根节点 display:contents —— 徽章直接参与外层 flex-wrap，装不下时逐个换行。
 import { Cloud, GitBranch, Tag } from "lucide-react";
 import type { CommitEntry } from "../lib/types";
@@ -18,7 +18,7 @@ export function RefChips({ refs, max }: { refs: CommitEntry["refs"]; max?: numbe
             return (
               <span
                 key={r}
-                className="flex h-[17px] shrink-0 items-center gap-1 rounded-[4px] bg-accent px-[6px] text-[0.59375rem] font-semibold tracking-wide text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]"
+                className="flex h-[18px] shrink-0 items-center gap-1 rounded-[5px] bg-accent px-1.5 text-[0.59375rem] font-semibold tracking-wide text-accent-fg"
               >
                 HEAD
               </span>
@@ -27,7 +27,7 @@ export function RefChips({ refs, max }: { refs: CommitEntry["refs"]; max?: numbe
             return (
               <span
                 key={r}
-                className="flex h-[17px] shrink-0 items-center gap-1 rounded-[4px] border border-brd bg-panel2/60 px-[6px] font-mono text-[0.59375rem] text-dim"
+                className="flex h-[18px] shrink-0 items-center gap-1 rounded-[5px] bg-panel2 px-1.5 font-mono text-[0.59375rem] text-dim ring-1 ring-inset ring-brd"
                 title="远程分支"
               >
                 <Cloud size={9} aria-hidden className="text-faint" />
@@ -38,7 +38,7 @@ export function RefChips({ refs, max }: { refs: CommitEntry["refs"]; max?: numbe
             return (
               <span
                 key={r}
-                className="flex h-[17px] shrink-0 items-center gap-1 rounded-[4px] bg-warn-soft px-[6px] font-mono text-[0.59375rem] text-warn"
+                className="flex h-[18px] shrink-0 items-center gap-1 rounded-[5px] bg-warn-soft px-1.5 font-mono text-[0.59375rem] text-warn ring-1 ring-inset ring-warn/20"
               >
                 <Tag size={9} aria-hidden />
                 {r.slice(4)}
@@ -48,7 +48,7 @@ export function RefChips({ refs, max }: { refs: CommitEntry["refs"]; max?: numbe
             return (
               <span
                 key={r}
-                className="flex h-[17px] shrink-0 items-center gap-1 rounded-[4px] bg-accent-soft px-[6px] font-mono text-[0.59375rem] font-medium text-accent-ink"
+                className="flex h-[18px] shrink-0 items-center gap-1 rounded-[5px] bg-accent-soft px-1.5 font-mono text-[0.59375rem] font-medium text-accent-ink ring-1 ring-inset ring-accent/20"
               >
                 <GitBranch size={9} aria-hidden />
                 {r}
@@ -58,7 +58,7 @@ export function RefChips({ refs, max }: { refs: CommitEntry["refs"]; max?: numbe
       })}
       {overflow > 0 && (
         <span
-          className="flex h-[17px] shrink-0 items-center rounded-[4px] border border-brd px-[5px] font-mono text-[0.59375rem] text-faint"
+          className="flex h-[18px] shrink-0 items-center rounded-[5px] bg-panel2 px-1.5 font-mono text-[0.59375rem] text-faint ring-1 ring-inset ring-brd"
           title={`其余 ${overflow} 个引用：${refs.slice(max).join("、")}`}
         >
           +{overflow}

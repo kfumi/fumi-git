@@ -8,14 +8,12 @@
 @import "@fontsource/ibm-plex-mono/500.css";
 
 /*
- * 设计令牌 —「墨与朱砂」体系（2026-11 重构，取代旧 indigo/冷灰方案）
+ * 设计令牌 — 极简精密工作台（Studio Precision）
  *
- * 概念：Fumi = 文，界面像一支做工精良的书写工具。
- *   · 中性色是暖墨 / 纸白，而不是通用冷灰 —— 长期注视更柔和，也避开「AI 紫灰」。
- *   · 信号色取朱砂（hanko / 校样红），只用于主操作、焦点与当前态；
- *     语义色（成功/警告/危险）各自独立，朱砂偏橙、危险偏绛，二者不混用。
- *   · 质感来自层叠而非装饰：面板 → 浮起层三级表面、1px 蚀刻描边、
- *     顶缘内高光、极细纸感颗粒、双击穿不破的紧凑排版。
+ * 原则：
+ *   · 纯净中性灰阶（深色冷曜石 / 浅色瓷白），去除多余纹理与重边框，让提交图谱与代码成为视觉焦点；
+ *   · 克制的精密钴蓝（Cobalt）作为唯一交互主色，与 Git 语义色（绿增 / 红删 / 琥珀改）彻底解耦；
+ *   · 层级靠柔和表面明暗与极细半透明分割线建立，而非层层嵌套的方框。
  *
  * 深色为默认；html[data-mode] 由 src/theme.ts 三态（深/浅/跟随系统）驱动。
  */
@@ -40,6 +38,7 @@
   --color-dim: var(--dim);
   --color-faint: var(--faint);
   --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
   --color-accent-ink: var(--accent-ink);
   --color-accent-soft: var(--accent-soft);
   --color-sel: var(--sel-bg);
@@ -62,102 +61,191 @@
 
 :root,
 html[data-mode="dark"] {
-  /* 暖墨：带一点棕调的近黑，比纯黑/蓝黑更有纸质与温度 */
-  --bg: #0b0a08;
-  --panel: #141310;
-  --panel2: #1a1815;
-  --panel3: #211f1b;
-  --border: #2b2823;
-  --border-soft: #201e1a;
-  --border-strong: #3b3730;
-  --text: #ece8df;
-  --dim: #aaa398;
-  --faint: #8b8377;
-  /* 朱砂：主操作 / 焦点 / 当前态；accent-ink 是深色底上的可读文字色 */
-  --accent: #c94a2e;
-  --accent-ink: #f08d73;
-  --accent-soft: rgba(201, 74, 46, 0.15);
-  --sel-bg: rgba(201, 74, 46, 0.08);
-  --sel-strong: rgba(201, 74, 46, 0.13);
-  --hover: rgba(255, 246, 235, 0.045);
-  --ok: #4fae82;
-  --ok-soft: rgba(79, 174, 130, 0.12);
-  --warn: #d6a04a;
-  --warn-soft: rgba(214, 160, 74, 0.11);
-  --bad: #e0596c;
-  --bad-soft: rgba(224, 89, 108, 0.12);
-  --diff-add-text: #8ad9b6;
-  --diff-add-bg: rgba(79, 174, 130, 0.12);
-  --diff-add-word-bg: rgba(79, 174, 130, 0.34);
-  --diff-del-text: #f0a0ab;
-  --diff-del-bg: rgba(224, 89, 108, 0.1);
-  --diff-del-word-bg: rgba(224, 89, 108, 0.32);
-  /* 语法高亮令牌（暖墨基线） */
-  --syn-kw: #e58e73;
-  --syn-str: #8ec99f;
-  --syn-cmt: #7d766b;
-  --syn-num: #dfb16c;
-  --syn-type: #7db4e0;
-  /* 顶缘内高光：深色下让面板像有厚度的实体，而不是一块贴图 */
-  --inset-hi: rgba(255, 246, 235, 0.05);
-  /* 浮层阴影：1px 近影交代边界 + 大范围远影交代高度 */
+  /* 极简黑白灰（深色）：纯净无偏色中性灰阶 + 高对比纯白主操作 */
+  --bg: #09090b;
+  --panel: #111113;
+  --panel2: #18181b;
+  --panel3: #222226;
+  --border: rgba(255, 255, 255, 0.085);
+  --border-soft: rgba(255, 255, 255, 0.05);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text: #fafafa;
+  --dim: #a1a1aa;
+  --faint: #71717a;
+  /* 黑白灰主色：深色下白底黑字，克制利落 */
+  --accent: #f4f4f5;
+  --accent-fg: #09090b;
+  --accent-ink: #fafafa;
+  --accent-soft: rgba(255, 255, 255, 0.09);
+  --sel-bg: rgba(255, 255, 255, 0.055);
+  --sel-strong: rgba(255, 255, 255, 0.1);
+  --hover: rgba(255, 255, 255, 0.05);
+  --ok: #34d399;
+  --ok-soft: rgba(52, 211, 153, 0.11);
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.11);
+  --bad: #f43f5e;
+  --bad-soft: rgba(244, 63, 94, 0.11);
+  --diff-add-text: #7ee7be;
+  --diff-add-bg: rgba(52, 211, 153, 0.1);
+  --diff-add-word-bg: rgba(52, 211, 153, 0.28);
+  --diff-del-text: #fda4af;
+  --diff-del-bg: rgba(244, 63, 94, 0.1);
+  --diff-del-word-bg: rgba(244, 63, 94, 0.28);
+  /* 语法高亮令牌 */
+  --syn-kw: #d4d4d8;
+  --syn-str: #86efac;
+  --syn-cmt: #71717a;
+  --syn-num: #fcd34d;
+  --syn-type: #a5b4fc;
+  --inset-hi: rgba(255, 255, 255, 0.04);
   --card-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.4),
-    0 16px 40px rgba(0, 0, 0, 0.5),
-    inset 0 1px 0 rgba(255, 246, 235, 0.05);
-  --thumb: rgba(168, 161, 150, 0.2);
-  --thumb-hover: rgba(168, 161, 150, 0.36);
-  --grain-opacity: 0.024;
-  --overlay: rgba(8, 7, 6, 0.58);
+    0 0 0 1px rgba(255, 255, 255, 0.06),
+    0 4px 12px rgba(0, 0, 0, 0.36),
+    0 18px 40px rgba(0, 0, 0, 0.52);
+  --thumb: rgba(161, 161, 170, 0.2);
+  --thumb-hover: rgba(161, 161, 170, 0.38);
+  --overlay: rgba(0, 0, 0, 0.65);
   color-scheme: dark;
 }
 
 html[data-mode="light"] {
-  /* 纸白：偏暖的米白，不是冷灰；和朱砂一起构成「纸 + 印」的关系 */
-  --bg: #f3f0e8;
-  --panel: #fbf9f3;
-  --panel2: #f4f1e8;
-  --panel3: #ebe7dc;
-  --border: #ddd7c9;
-  --border-soft: #eae5da;
-  --border-strong: #c9c2b2;
-  --text: #211e19;
-  --dim: #5f594e;
-  --faint: #746c5f;
-  --accent: #c4462c;
-  --accent-ink: #b03a22;
-  --accent-soft: rgba(196, 70, 44, 0.09);
-  --sel-bg: rgba(196, 70, 44, 0.06);
-  --sel-strong: rgba(196, 70, 44, 0.1);
-  --hover: rgba(33, 30, 25, 0.045);
-  --ok: #2c825e;
-  --ok-soft: rgba(44, 130, 94, 0.1);
-  --warn: #96681a;
-  --warn-soft: rgba(150, 104, 26, 0.1);
-  --bad: #b8334a;
-  --bad-soft: rgba(184, 51, 74, 0.09);
-  --diff-add-text: #146b48;
-  --diff-add-bg: rgba(44, 130, 94, 0.11);
-  --diff-add-word-bg: rgba(44, 130, 94, 0.28);
-  --diff-del-text: #a3293e;
-  --diff-del-bg: rgba(184, 51, 74, 0.09);
-  --diff-del-word-bg: rgba(184, 51, 74, 0.24);
-  /* 语法高亮令牌（纸白基线） */
-  --syn-kw: #b03a22;
-  --syn-str: #25704d;
-  --syn-cmt: #857d70;
-  --syn-num: #8f5f14;
-  --syn-type: #1f6499;
-  --inset-hi: rgba(255, 255, 255, 0.85);
+  /* 极简黑白灰（浅色）：纯白画布 + 浅灰面板 + 墨黑主操作 */
+  --bg: #ffffff;
+  --panel: #fafafa;
+  --panel2: #f4f4f5;
+  --panel3: #e4e4e7;
+  --border: rgba(0, 0, 0, 0.085);
+  --border-soft: rgba(0, 0, 0, 0.05);
+  --border-strong: rgba(0, 0, 0, 0.16);
+  --text: #09090b;
+  --dim: #52525b;
+  --faint: #8b8b95;
+  --accent: #18181b;
+  --accent-fg: #ffffff;
+  --accent-ink: #09090b;
+  --accent-soft: rgba(0, 0, 0, 0.065);
+  --sel-bg: rgba(0, 0, 0, 0.04);
+  --sel-strong: rgba(0, 0, 0, 0.075);
+  --hover: rgba(0, 0, 0, 0.04);
+  --ok: #059669;
+  --ok-soft: rgba(5, 150, 105, 0.09);
+  --warn: #d97706;
+  --warn-soft: rgba(217, 119, 6, 0.09);
+  --bad: #dc2626;
+  --bad-soft: rgba(220, 38, 38, 0.09);
+  --diff-add-text: #047857;
+  --diff-add-bg: rgba(5, 150, 105, 0.085);
+  --diff-add-word-bg: rgba(5, 150, 105, 0.22);
+  --diff-del-text: #be123c;
+  --diff-del-bg: rgba(220, 38, 38, 0.075);
+  --diff-del-word-bg: rgba(220, 38, 38, 0.2);
+  /* 语法高亮令牌 */
+  --syn-kw: #18181b;
+  --syn-str: #047857;
+  --syn-cmt: #8b8b95;
+  --syn-num: #b45309;
+  --syn-type: #4f46e5;
+  --inset-hi: rgba(255, 255, 255, 0.7);
   --card-shadow:
-    0 1px 2px rgba(45, 37, 25, 0.07),
-    0 16px 40px rgba(45, 37, 25, 0.13),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --thumb: rgba(98, 92, 81, 0.24);
-  --thumb-hover: rgba(98, 92, 81, 0.42);
-  --grain-opacity: 0.03;
-  --overlay: rgba(28, 23, 17, 0.36);
+    0 0 0 1px rgba(0, 0, 0, 0.05),
+    0 4px 12px rgba(0, 0, 0, 0.06),
+    0 18px 40px rgba(0, 0, 0, 0.1);
+  --thumb: rgba(82, 82, 91, 0.2);
+  --thumb-hover: rgba(82, 82, 91, 0.38);
+  --overlay: rgba(0, 0, 0, 0.34);
   color-scheme: light;
+}
+
+/* ── 主题色预设覆盖（由 html[data-accent] 驱动；缺省为极简黑白） ─────────── */
+:root[data-accent="blue"],
+html[data-mode="dark"][data-accent="blue"] {
+  --accent: #3b82f6;
+  --accent-fg: #ffffff;
+  --accent-ink: #60a5fa;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --sel-bg: rgba(59, 130, 246, 0.08);
+  --sel-strong: rgba(59, 130, 246, 0.15);
+}
+html[data-mode="light"][data-accent="blue"] {
+  --accent: #2563eb;
+  --accent-fg: #ffffff;
+  --accent-ink: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.09);
+  --sel-bg: rgba(37, 99, 235, 0.055);
+  --sel-strong: rgba(37, 99, 235, 0.11);
+}
+
+:root[data-accent="emerald"],
+html[data-mode="dark"][data-accent="emerald"] {
+  --accent: #10b981;
+  --accent-fg: #03261d;
+  --accent-ink: #34d399;
+  --accent-soft: rgba(16, 185, 129, 0.14);
+  --sel-bg: rgba(16, 185, 129, 0.08);
+  --sel-strong: rgba(16, 185, 129, 0.15);
+}
+html[data-mode="light"][data-accent="emerald"] {
+  --accent: #059669;
+  --accent-fg: #ffffff;
+  --accent-ink: #047857;
+  --accent-soft: rgba(5, 150, 105, 0.09);
+  --sel-bg: rgba(5, 150, 105, 0.055);
+  --sel-strong: rgba(5, 150, 105, 0.11);
+}
+
+:root[data-accent="amber"],
+html[data-mode="dark"][data-accent="amber"] {
+  --accent: #f59e0b;
+  --accent-fg: #1c1200;
+  --accent-ink: #fbbf24;
+  --accent-soft: rgba(245, 158, 11, 0.14);
+  --sel-bg: rgba(245, 158, 11, 0.08);
+  --sel-strong: rgba(245, 158, 11, 0.15);
+}
+html[data-mode="light"][data-accent="amber"] {
+  --accent: #d97706;
+  --accent-fg: #ffffff;
+  --accent-ink: #b45309;
+  --accent-soft: rgba(217, 119, 6, 0.1);
+  --sel-bg: rgba(217, 119, 6, 0.06);
+  --sel-strong: rgba(217, 119, 6, 0.11);
+}
+
+:root[data-accent="vermilion"],
+html[data-mode="dark"][data-accent="vermilion"] {
+  --accent: #e05238;
+  --accent-fg: #ffffff;
+  --accent-ink: #f28872;
+  --accent-soft: rgba(224, 82, 56, 0.14);
+  --sel-bg: rgba(224, 82, 56, 0.08);
+  --sel-strong: rgba(224, 82, 56, 0.15);
+}
+html[data-mode="light"][data-accent="vermilion"] {
+  --accent: #c8432b;
+  --accent-fg: #ffffff;
+  --accent-ink: #b03620;
+  --accent-soft: rgba(200, 67, 43, 0.09);
+  --sel-bg: rgba(200, 67, 43, 0.055);
+  --sel-strong: rgba(200, 67, 43, 0.11);
+}
+
+:root[data-accent="violet"],
+html[data-mode="dark"][data-accent="violet"] {
+  --accent: #8b5cf6;
+  --accent-fg: #ffffff;
+  --accent-ink: #a78bfa;
+  --accent-soft: rgba(139, 92, 246, 0.15);
+  --sel-bg: rgba(139, 92, 246, 0.08);
+  --sel-strong: rgba(139, 92, 246, 0.15);
+}
+html[data-mode="light"][data-accent="violet"] {
+  --accent: #7c3aed;
+  --accent-fg: #ffffff;
+  --accent-ink: #6d28d9;
+  --accent-soft: rgba(124, 58, 237, 0.09);
+  --sel-bg: rgba(124, 58, 237, 0.055);
+  --sel-strong: rgba(124, 58, 237, 0.11);
 }
 
 html,
@@ -177,20 +265,6 @@ body {
   text-rendering: optimizeLegibility;
   /* 文本选中策略：全局禁选（应用外壳与点选密集面），阅读性内容面按处加 select-text */
   user-select: none;
-}
-
-/* 纸感颗粒：极低不透明度的固定噪点，给大面积纯色一点「材质」。
-   覆盖在所有 UI 之上（pointer-events 穿透），深色约 2%、浅色约 2.6%。 */
-body::after {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: 9999;
-  pointer-events: none;
-  opacity: var(--grain-opacity);
-  mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
-  background-size: 160px 160px;
 }
 
 input,
@@ -231,7 +305,7 @@ html[data-mono-font="jetbrains"] .font-mono {
   color: var(--text);
 }
 
-/* 键盘焦点可见（鼠标点击不触发）：朱砂内环 + 柔光外圈，取代默认蓝色 outline */
+/* 键盘焦点可见（鼠标点击不触发） */
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -244,11 +318,6 @@ select:focus-visible {
   outline: none;
 }
 
-/* 可点元素统一手型：原生 button / select 按浏览器规范默认是箭头光标，
-   只有 .btn-* 三个类显式给了 pointer，散落的裸按钮（侧栏行 / 菜单条目 / tab /
-   下拉触发器 / 关闭按钮等）会退回箭头——全局拨正。
-   禁用态保持箭头（与 .btn-ghost:disabled 的既有行为一致）；
-   cursor 可继承，包住复选框的 label 手型会传给 input */
 button:not(:disabled),
 [role="button"]:not(:disabled),
 [role="menuitem"]:not(:disabled),
@@ -256,19 +325,19 @@ select:not(:disabled) {
   cursor: pointer;
 }
 
-/* 细滚动条：贴边胶囊样式，两套主题共用派生令牌 */
+/* 细滚动条：极简贴边胶囊样式 */
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--thumb) transparent;
 }
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-thumb {
   background: var(--thumb);
   background-clip: padding-box;
-  border: 3px solid transparent;
+  border: 2px solid transparent;
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
@@ -280,14 +349,14 @@ select:not(:disabled) {
 }
 
 @layer components {
-  /* 幽灵按钮：工具栏次级动作。默认留透明描边，悬停才显形，避免布局跳动 */
+  /* 幽灵按钮：无边框静默，悬停浮出轻柔底色 */
   .btn-ghost {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
-    height: 30px;
-    padding: 0 10px;
+    height: 28px;
+    padding: 0 9px;
     border: 1px solid transparent;
     border-radius: 7px;
     font-size: 0.75rem;
@@ -295,124 +364,120 @@ select:not(:disabled) {
     color: var(--dim);
     cursor: pointer;
     transition:
-      background-color 140ms ease,
-      border-color 140ms ease,
-      color 140ms ease;
+      background-color 120ms ease,
+      border-color 120ms ease,
+      color 120ms ease,
+      transform 100ms ease;
   }
   .btn-ghost:hover {
     background: var(--hover);
-    border-color: var(--border-soft);
     color: var(--text);
   }
   .btn-ghost:active {
     background: var(--sel-bg);
-    border-color: var(--border);
     color: var(--text);
+    transform: scale(0.98);
   }
   .btn-ghost:disabled {
-    opacity: 0.4;
+    opacity: 0.38;
     cursor: default;
   }
   .btn-ghost:disabled:hover {
     background: transparent;
-    border-color: transparent;
     color: var(--dim);
+    transform: none;
   }
 
   /* 方形图标按钮 */
   .icon-btn {
-    width: 30px;
+    width: 28px;
     padding: 0;
   }
 
-  /* 主按钮：每屏唯一的主要动作（打开仓库 / 提交）。朱砂实体 + 顶缘高光 */
+  /* 主按钮：极简黑白高对比（深色白底黑字 / 浅色黑底白字） */
   .btn-primary {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 7px;
+    gap: 6px;
     height: 30px;
     padding: 0 13px;
-    border: 1px solid color-mix(in srgb, var(--accent) 76%, #000);
-    border-radius: 7px;
+    border: 1px solid transparent;
+    border-radius: 8px;
     font-size: 0.75rem;
     font-weight: 500;
-    background:
-      linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0) 55%),
-      var(--accent);
-    color: #fff;
+    background: var(--accent);
+    color: var(--accent-fg);
     cursor: pointer;
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.16),
-      0 1px 2px rgba(0, 0, 0, 0.22);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
     transition:
-      filter 140ms ease,
-      opacity 140ms ease,
-      box-shadow 140ms ease;
+      opacity 120ms ease,
+      box-shadow 120ms ease,
+      transform 100ms ease;
   }
   .btn-primary:hover {
-    filter: brightness(1.07);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.2),
-      0 2px 6px rgba(0, 0, 0, 0.26);
+    opacity: 0.9;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
   }
   .btn-primary:active {
-    filter: brightness(0.96);
+    opacity: 0.82;
+    transform: scale(0.985);
   }
   .btn-primary:disabled {
-    opacity: 0.38;
+    opacity: 0.32;
     cursor: default;
-    filter: none;
     box-shadow: none;
+    transform: none;
   }
 
-  /* 危险按钮：销毁类确认动作（删除分支 / 丢弃改动 / 强制操作） */
+  /* 危险按钮：销毁类确认动作 */
   .btn-danger {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 7px;
+    gap: 6px;
     height: 30px;
     padding: 0 13px;
-    border: 1px solid color-mix(in srgb, var(--bad) 72%, #000);
-    border-radius: 7px;
+    border: 1px solid transparent;
+    border-radius: 8px;
     font-size: 0.75rem;
     font-weight: 500;
-    background:
-      linear-gradient(180deg, rgba(255, 255, 255, 0.13), rgba(255, 255, 255, 0) 55%),
-      var(--bad);
+    background: var(--bad);
     color: #fff;
     cursor: pointer;
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.15),
-      0 1px 2px rgba(0, 0, 0, 0.2);
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 1px 2px rgba(0, 0, 0, 0.16);
     transition:
-      filter 140ms ease,
-      opacity 140ms ease;
+      filter 120ms ease,
+      opacity 120ms ease,
+      transform 100ms ease;
   }
   .btn-danger:hover {
-    filter: brightness(1.07);
+    filter: brightness(1.08);
   }
   .btn-danger:active {
     filter: brightness(0.96);
+    transform: scale(0.985);
   }
   .btn-danger:disabled {
-    opacity: 0.38;
+    opacity: 0.36;
     cursor: default;
     filter: none;
+    transform: none;
   }
 
-  /* 侧栏 / 面板分区标题：宽字距的中文小标签，像仪器面板上的刻字 */
+  /* 侧栏 / 面板分区标题：克制清爽的小标签 */
   .section-label {
-    font-size: 0.65625rem;
-    font-weight: 600;
-    letter-spacing: 0.12em;
+    font-size: 0.6875rem;
+    font-weight: 500;
+    letter-spacing: 0.04em;
     color: var(--faint);
   }
 
-  /* 顶缘内高光：用于面板 / 工具栏，让表面有实体厚度 */
+  /* 保留兼容类，改为无侵入 */
   .etched {
-    box-shadow: inset 0 1px 0 var(--inset-hi);
+    box-shadow: none;
   }
 
   /* 数据列等宽数字：时间 / hash / 增删计数不跳动 */
@@ -421,7 +486,7 @@ select:not(:disabled) {
   }
 }
 
-/* 浮动消息提示：滑入淡入进场，快速退场（仅 transform/opacity，不触发回流） */
+/* 浮动消息提示：滑入淡入进场，快速退场 */
 @keyframes toast-in {
   from {
     opacity: 0;
@@ -443,19 +508,16 @@ select:not(:disabled) {
   }
 }
 .toast-enter {
-  animation: toast-in 180ms ease-out;
+  animation: toast-in 180ms cubic-bezier(0.2, 0.9, 0.3, 1);
 }
 .toast-leave {
   animation: toast-out 140ms ease-in forwards;
 }
 
-/* 浮层进场基元：全部只动 transform/opacity，不触发回流；
-   prefers-reduced-motion 由文件末尾的全局规则统一关闭。
-   transform-origin 由 ContextMenu 按翻转方向自适应（向上翻转到顶边时缩放锚点换成 bottom）。 */
 @keyframes menu-in {
   from {
     opacity: 0;
-    transform: translateY(-4px) scale(0.985);
+    transform: translateY(-4px) scale(0.975);
   }
   to {
     opacity: 1;
@@ -463,7 +525,7 @@ select:not(:disabled) {
   }
 }
 .menu-in {
-  animation: menu-in 130ms cubic-bezier(0.2, 0.9, 0.3, 1);
+  animation: menu-in 120ms cubic-bezier(0.2, 0.9, 0.3, 1);
 }
 
 @keyframes overlay-in {
@@ -475,12 +537,12 @@ select:not(:disabled) {
   }
 }
 .overlay-in {
-  animation: overlay-in 160ms ease-out;
+  animation: overlay-in 150ms ease-out;
 }
 @keyframes dialog-in {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.975);
+    transform: translateY(6px) scale(0.98);
   }
   to {
     opacity: 1;
@@ -488,14 +550,13 @@ select:not(:disabled) {
   }
 }
 .dialog-in {
-  animation: dialog-in 200ms cubic-bezier(0.2, 0.9, 0.3, 1);
+  animation: dialog-in 180ms cubic-bezier(0.2, 0.9, 0.3, 1);
 }
 
-/* 欢迎页逐项浮升进场：配 animation-delay 做 stagger；both 保证延迟期间保持初始隐藏 */
 @keyframes rise-in {
   from {
     opacity: 0;
-    transform: translateY(12px);
+    transform: translateY(10px);
   }
   to {
     opacity: 1;
@@ -503,10 +564,9 @@ select:not(:disabled) {
   }
 }
 .rise-in {
-  animation: rise-in 420ms cubic-bezier(0.22, 0.9, 0.3, 1) both;
+  animation: rise-in 380ms cubic-bezier(0.22, 0.9, 0.3, 1) both;
 }
 
-/* 细微波纹进场：右栏出现时内容不「砰」地出现 */
 @keyframes pane-in {
   from {
     opacity: 0;
@@ -518,7 +578,7 @@ select:not(:disabled) {
   }
 }
 .pane-in {
-  animation: pane-in 180ms ease-out;
+  animation: pane-in 160ms ease-out;
 }
 
 /* Toast 自动消失进度：纯装饰，时长由 JS 侧与组件一致 */
@@ -529,6 +589,30 @@ select:not(:disabled) {
   to {
     transform: scaleX(0);
   }
+}
+
+/* 欢迎页动态图谱脉冲：光点沿贝塞尔分支路径平滑流动 */
+@keyframes graph-flow {
+  from {
+    stroke-dashoffset: 420;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.graph-pulse {
+  stroke-dasharray: 48 372;
+  animation: graph-flow 4.8s linear infinite;
+}
+.graph-pulse-slow {
+  stroke-dasharray: 36 384;
+  animation: graph-flow 6.6s linear infinite;
+}
+
+/* 精密点阵背景（欢迎页氛围层） */
+.bg-dot-grid {
+  background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
+  background-size: 24px 24px;
 }
 
 @media (prefers-reduced-motion: reduce) {

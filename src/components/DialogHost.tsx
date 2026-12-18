@@ -73,7 +73,7 @@ function DialogPanel({ desc, onClose }: { desc: DialogDesc; onClose: () => void 
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="dialog-in max-h-[70vh] w-[400px] overflow-y-auto rounded-[14px] border border-brd bg-panel p-5 shadow-card">
+      <div className="dialog-in max-h-[70vh] w-[410px] overflow-y-auto rounded-2xl border border-brd bg-panel/95 p-5 shadow-card backdrop-blur-xl">
         <h3 className="text-[0.875rem] font-semibold tracking-[-0.01em] text-ink">{desc.title}</h3>
         {desc.message && (
           <p className="mt-2 text-xs leading-relaxed text-dim">{desc.message}</p>
