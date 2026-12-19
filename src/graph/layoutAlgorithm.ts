@@ -32,9 +32,39 @@ export interface BranchLineSeed {
   lockedFirst: boolean;
 }
 
+/** 父子边跨度达到此行数时折叠为 IDEA 式上下箭头，释放中间列槽 */
+export const LONG_EDGE_THRESHOLD = 30;
+
+export interface LongEdgeArrowSeed {
+  /** down = 子提交端（点击跳往父提交）；up = 父提交端（点击跳往子提交） */
+  direction: "down" | "up";
+  rowIndex: number;
+  laneIndex: number;
+  colorIndex: number;
+  /** 箭头所属边的子提交 id */
+  sourceId: string;
+  /** 箭头所属边的父提交 id */
+  targetId: string;
+  /** 点击后跳转的目标提交 id（down → parent，up → child） */
+  jumpCommitId: string;
+  /** 点击后跳转的目标行下标；父提交尚未分页加载时为 null（点击后自动翻页定位） */
+  jumpRowIndex: number | null;
+  /** 跨越的行数（parentRow - childRow）；父提交尚未加载时为 null */
+  span: number | null;
+}
+
+export interface GraphLayoutOptions {
+  /** 长边折叠阈值（行数）；默认 LONG_EDGE_THRESHOLD，传 Infinity 可关闭折叠 */
+  longEdgeThreshold?: number;
+  /** 是否还有未加载的更早历史（!logDone && 无前端搜索过滤）；为 true 时，距末尾 >= 阈值的缺失父提交也展示 ↓ 箭头 */
+  hasMore?: boolean;
+}
+
 interface LaneConnection {
   target: LayoutVertex;
   branch: LayoutBranch;
+  /** 折叠箭头端点独占槽位，不可被其他 merge 边经 getPointConnectingTo 汇入 */
+  isArrow?: boolean;
 }
 
 const MISSING_PARENT_ID = -1;
@@ -63,6 +93,7 @@ export class LayoutVertex {
   readonly id: number;
   readonly commitId: string;
   private readonly parents: LayoutVertex[] = [];
+  private readonly parentCommitIds: string[] = [];
   private nextParentIndex = 0;
   private laneIndex: number | null = null;
   private branch: LayoutBranch | null = null;
@@ -74,13 +105,20 @@ export class LayoutVertex {
     this.commitId = commitId;
   }
 
-  addParent(vertex: LayoutVertex) {
+  addParent(vertex: LayoutVertex, commitId: string) {
     this.parents.push(vertex);
+    this.parentCommitIds.push(commitId);
   }
 
   getNextParent() {
     return this.nextParentIndex < this.parents.length
       ? this.parents[this.nextParentIndex]!
+      : null;
+  }
+
+  getNextParentCommitId() {
+    return this.nextParentIndex < this.parentCommitIds.length
+      ? this.parentCommitIds[this.nextParentIndex]!
       : null;
   }
 
@@ -121,7 +159,11 @@ export class LayoutVertex {
 
   getPointConnectingTo(target: LayoutVertex, branch: LayoutBranch) {
     const connectionIndex = this.connections.findIndex(
-      (connection) => connection?.target === target && connection.branch === branch,
+      (connection) =>
+        connection &&
+        !connection.isArrow &&
+        connection.target === target &&
+        connection.branch === branch,
     );
 
     return connectionIndex >= 0
@@ -129,9 +171,14 @@ export class LayoutVertex {
       : null;
   }
 
-  reservePoint(laneIndex: number, target: LayoutVertex, branch: LayoutBranch) {
+  reservePoint(
+    laneIndex: number,
+    target: LayoutVertex,
+    branch: LayoutBranch,
+    isArrow = false,
+  ) {
     if (laneIndex === this.nextLaneIndex) {
-      this.connections[laneIndex] = { target, branch };
+      this.connections[laneIndex] = { target, branch, isArrow };
       this.nextLaneIndex = laneIndex + 1;
     }
   }
@@ -150,7 +197,7 @@ function createVertices(commits: readonly GraphCommit[]) {
     const vertex = vertices[index]!;
     for (const parentId of commit.parents) {
       const parent = vertexById.get(parentId) ?? missingParent;
-      vertex.addParent(parent);
+      vertex.addParent(parent, parentId);
     }
   }
 
@@ -169,9 +216,76 @@ function determineMergePath(
   vertices: LayoutVertex[],
   vertex: LayoutVertex,
   parentVertex: LayoutVertex,
+  arrows: LongEdgeArrowSeed[],
+  longEdgeThreshold: number,
 ) {
   const parentBranch = parentVertex.getBranch()!;
   let lastPoint = vertex.getPoint();
+  const span = parentVertex.id - startAt;
+
+  // 若跨度达到长边阈值，且在阈值距离内找不到可汇入的既有连接，则折叠为上下箭头
+  if (span >= longEdgeThreshold) {
+    let nearJoin = false;
+    const scanLimit = Math.min(vertices.length, startAt + longEdgeThreshold);
+    for (let r = startAt + 1; r < scanLimit; r++) {
+      if (vertices[r]!.getPointConnectingTo(parentVertex, parentBranch) !== null) {
+        nearJoin = true;
+        break;
+      }
+    }
+    if (!nearJoin) {
+      const downRow = startAt + 1;
+      const downVertex = vertices[downRow]!;
+      const downPoint = downVertex.getNextPoint();
+      parentBranch.addLine(
+        lastPoint,
+        downPoint,
+        vertex.commitId,
+        parentVertex.commitId,
+        lastPoint.laneIndex < downPoint.laneIndex,
+      );
+      downVertex.reservePoint(downPoint.laneIndex, parentVertex, parentBranch, true);
+      arrows.push({
+        direction: "down",
+        rowIndex: downRow,
+        laneIndex: downPoint.laneIndex,
+        colorIndex: parentBranch.colorIndex,
+        sourceId: vertex.commitId,
+        targetId: parentVertex.commitId,
+        jumpCommitId: parentVertex.commitId,
+        jumpRowIndex: parentVertex.id,
+        span,
+      });
+
+      const upRow = parentVertex.id - 1;
+      const upVertex = vertices[upRow]!;
+      const upPoint = upVertex.getNextPoint();
+      const parentPoint = parentVertex.getPoint();
+      upVertex.reservePoint(upPoint.laneIndex, parentVertex, parentBranch, true);
+      parentBranch.addLine(
+        upPoint,
+        parentPoint,
+        vertex.commitId,
+        parentVertex.commitId,
+        upPoint.laneIndex < parentPoint.laneIndex,
+      );
+      arrows.push({
+        direction: "up",
+        rowIndex: upRow,
+        laneIndex: upPoint.laneIndex,
+        colorIndex: parentBranch.colorIndex,
+        sourceId: vertex.commitId,
+        targetId: parentVertex.commitId,
+        jumpCommitId: vertex.commitId,
+        jumpRowIndex: vertex.id,
+        span,
+      });
+
+      vertex.registerParentProcessed();
+      return;
+    }
+  }
+
   let foundConnectionToParent = false;
 
   for (let rowIndex = startAt + 1; rowIndex < vertices.length; rowIndex++) {
@@ -197,14 +311,62 @@ function determineMergePath(
   }
 }
 
+function appendUnloadedDownArrow(params: {
+  vertex: LayoutVertex;
+  lastPoint: GraphPoint;
+  parentId: string;
+  vertices: LayoutVertex[];
+  branch: LayoutBranch;
+  arrows: LongEdgeArrowSeed[];
+  missingParent: LayoutVertex;
+}) {
+  const { vertex, lastPoint, parentId, vertices, branch, arrows, missingParent } = params;
+  const downRow = vertex.id + 1;
+  const downVertex = vertices[downRow];
+  if (!downVertex) return downRow;
+  const downPoint = downVertex.getNextPoint();
+  branch.addLine(
+    lastPoint,
+    downPoint,
+    vertex.commitId,
+    parentId,
+    lastPoint.laneIndex < downPoint.laneIndex,
+  );
+  downVertex.reservePoint(downPoint.laneIndex, missingParent, branch, true);
+  arrows.push({
+    direction: "down",
+    rowIndex: downRow,
+    laneIndex: downPoint.laneIndex,
+    colorIndex: branch.colorIndex,
+    sourceId: vertex.commitId,
+    targetId: parentId,
+    jumpCommitId: parentId,
+    jumpRowIndex: null,
+    span: null,
+  });
+  return downRow;
+}
+
 function determineNormalPath(params: {
   startAt: number;
   vertices: LayoutVertex[];
   branches: LayoutBranch[];
+  arrows: LongEdgeArrowSeed[];
   availableColors: number[];
   missingParent: LayoutVertex;
+  longEdgeThreshold: number;
+  hasMore: boolean;
 }) {
-  const { startAt, vertices, branches, availableColors, missingParent } = params;
+  const {
+    startAt,
+    vertices,
+    branches,
+    arrows,
+    availableColors,
+    missingParent,
+    longEdgeThreshold,
+    hasMore,
+  } = params;
   let rowIndex = startAt;
   let vertex = vertices[rowIndex]!;
   let parentVertex = vertex.getNextParent();
@@ -213,8 +375,112 @@ function determineNormalPath(params: {
   vertex.addToBranch(branch, lastPoint.laneIndex);
   vertex.reservePoint(lastPoint.laneIndex, vertex, branch);
 
+  // 起点自身指向尚未分页加载的远端父提交（距当前列表末尾 >= 阈值）：直接画 ↓ 箭头
+  if (parentVertex === missingParent) {
+    const parentId = vertex.getNextParentCommitId();
+    if (hasMore && parentId && vertices.length - vertex.id >= longEdgeThreshold) {
+      rowIndex = appendUnloadedDownArrow({
+        vertex,
+        lastPoint,
+        parentId,
+        vertices,
+        branch,
+        arrows,
+        missingParent,
+      });
+    }
+    vertex.registerParentProcessed();
+    branch.endRowIndex = rowIndex;
+    branches.push(branch);
+    availableColors[branch.colorIndex] = rowIndex;
+    return;
+  }
+
   for (rowIndex = startAt + 1; rowIndex < vertices.length; rowIndex++) {
     if (parentVertex === null || parentVertex === missingParent) break;
+
+    // 长边折叠：在当前子提交刚起步（rowIndex === vertex.id + 1）且到父提交跨度 >= 阈值时，
+    // 在子端下一行放 ↓、父端上一行放 ↑，中间行不 reservePoint，释放列槽。
+    const span = parentVertex.id - vertex.id;
+    if (rowIndex === vertex.id + 1 && span >= longEdgeThreshold) {
+      const downRow = vertex.id + 1;
+      const downVertex = vertices[downRow]!;
+      const downPoint = downVertex.getNextPoint();
+      branch.addLine(
+        lastPoint,
+        downPoint,
+        vertex.commitId,
+        parentVertex.commitId,
+        lastPoint.laneIndex < downPoint.laneIndex,
+      );
+      downVertex.reservePoint(downPoint.laneIndex, parentVertex, branch, true);
+      arrows.push({
+        direction: "down",
+        rowIndex: downRow,
+        laneIndex: downPoint.laneIndex,
+        colorIndex: branch.colorIndex,
+        sourceId: vertex.commitId,
+        targetId: parentVertex.commitId,
+        jumpCommitId: parentVertex.commitId,
+        jumpRowIndex: parentVertex.id,
+        span,
+      });
+
+      const upRow = parentVertex.id - 1;
+      const upVertex = vertices[upRow]!;
+      const upPoint = upVertex.getNextPoint();
+      upVertex.reservePoint(upPoint.laneIndex, parentVertex, branch, true);
+      arrows.push({
+        direction: "up",
+        rowIndex: upRow,
+        laneIndex: upPoint.laneIndex,
+        colorIndex: branch.colorIndex,
+        sourceId: vertex.commitId,
+        targetId: parentVertex.commitId,
+        jumpCommitId: vertex.commitId,
+        jumpRowIndex: vertex.id,
+        span,
+      });
+
+      const parentPoint = !parentVertex.isNotOnBranch()
+        ? parentVertex.getPoint()
+        : parentVertex.getNextPoint();
+      branch.addLine(
+        upPoint,
+        parentPoint,
+        vertex.commitId,
+        parentVertex.commitId,
+        upPoint.laneIndex < parentPoint.laneIndex,
+      );
+      parentVertex.reservePoint(parentPoint.laneIndex, parentVertex, branch);
+      lastPoint = parentPoint;
+      rowIndex = parentVertex.id;
+
+      vertex.registerParentProcessed();
+      const parentWasAlreadyOnBranch = !parentVertex.isNotOnBranch();
+      parentVertex.addToBranch(branch, parentPoint.laneIndex);
+      vertex = parentVertex;
+      parentVertex = vertex.getNextParent();
+      if (parentVertex === missingParent) {
+        const missingId = vertex.getNextParentCommitId();
+        if (hasMore && missingId && vertices.length - vertex.id >= longEdgeThreshold) {
+          rowIndex = appendUnloadedDownArrow({
+            vertex,
+            lastPoint,
+            parentId: missingId,
+            vertices,
+            branch,
+            arrows,
+            missingParent,
+          });
+        }
+        vertex.registerParentProcessed();
+        break;
+      }
+      if (parentVertex === null || parentWasAlreadyOnBranch) break;
+      continue;
+    }
+
     const currentVertex = vertices[rowIndex]!;
     const currentPoint =
       parentVertex === currentVertex && !parentVertex.isNotOnBranch()
@@ -236,7 +502,20 @@ function determineNormalPath(params: {
       vertex = parentVertex;
       parentVertex = vertex.getNextParent();
       if (parentVertex === missingParent) {
-        // 分页窗口外的 parent 没有可见节点，不能继续把线画到窗口底部。
+        // 分页窗口外的 parent 尚无可见节点；若距末尾已达长边阈值且后面还有历史，
+        // 预先画 ↓ 箭头（未来加载后必然折叠），点击可自动翻页定位。
+        const missingId = vertex.getNextParentCommitId();
+        if (hasMore && missingId && vertices.length - vertex.id >= longEdgeThreshold) {
+          rowIndex = appendUnloadedDownArrow({
+            vertex,
+            lastPoint,
+            parentId: missingId,
+            vertices,
+            branch,
+            arrows,
+            missingParent,
+          });
+        }
         vertex.registerParentProcessed();
         break;
       }
@@ -253,12 +532,19 @@ function determinePath(params: {
   startAt: number;
   vertices: LayoutVertex[];
   branches: LayoutBranch[];
+  arrows: LongEdgeArrowSeed[];
   availableColors: number[];
   missingParent: LayoutVertex;
+  longEdgeThreshold: number;
+  hasMore: boolean;
 }) {
   const vertex = params.vertices[params.startAt]!;
   const parentVertex = vertex.getNextParent();
   if (parentVertex === params.missingParent) {
+    if (params.hasMore && params.vertices.length - vertex.id >= params.longEdgeThreshold) {
+      determineNormalPath(params);
+      return;
+    }
     vertex.registerParentProcessed();
     return;
   }
@@ -269,7 +555,14 @@ function determinePath(params: {
     !vertex.isNotOnBranch() &&
     !parentVertex.isNotOnBranch()
   ) {
-    determineMergePath(params.startAt, params.vertices, vertex, parentVertex);
+    determineMergePath(
+      params.startAt,
+      params.vertices,
+      vertex,
+      parentVertex,
+      params.arrows,
+      params.longEdgeThreshold,
+    );
     return;
   }
 
@@ -277,18 +570,34 @@ function determinePath(params: {
 }
 
 /**
- * 布局入口。返回每个提交的几何列号与逐行分支线段；缺父提交（分页/过滤）不产线。
+ * 布局入口。返回每个提交的几何列号、逐行分支线段与长边折叠箭头；缺父提交（分页/过滤）不产线
+ * （当 hasMore 为 true 且距当前列表末尾 >= 阈值时，提前在子端画 ↓ 箭头供点击翻页跳转）。
  */
-export function createGraphLayout(commits: readonly GraphCommit[]) {
+export function createGraphLayout(
+  commits: readonly GraphCommit[],
+  options?: GraphLayoutOptions,
+) {
+  const longEdgeThreshold = options?.longEdgeThreshold ?? LONG_EDGE_THRESHOLD;
+  const hasMore = options?.hasMore ?? false;
   const { missingParent, vertices, vertexById } = createVertices(commits);
   const branches: LayoutBranch[] = [];
+  const arrows: LongEdgeArrowSeed[] = [];
   const availableColors: number[] = [];
   let index = 0;
 
   while (index < vertices.length) {
     const vertex = vertices[index]!;
     if (vertex.getNextParent() !== null || vertex.isNotOnBranch()) {
-      determinePath({ startAt: index, vertices, branches, availableColors, missingParent });
+      determinePath({
+        startAt: index,
+        vertices,
+        branches,
+        arrows,
+        availableColors,
+        missingParent,
+        longEdgeThreshold,
+        hasMore,
+      });
     } else {
       index++;
     }
@@ -298,5 +607,6 @@ export function createGraphLayout(commits: readonly GraphCommit[]) {
     vertices,
     vertexById,
     branchLines: branches.flatMap((branch) => branch.lines),
+    arrows,
   };
 }

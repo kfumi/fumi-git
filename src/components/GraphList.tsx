@@ -20,6 +20,7 @@ import {
   SELECTED_RING_ALPHA_LIGHT,
   SELECTED_RING_R,
   type Graph,
+  type GraphArrow,
 } from "../graph/lane";
 import { filterCommits, useRepo } from "../stores/repo";
 import { useTheme } from "../theme";
@@ -46,6 +47,7 @@ function CanvasGraph({
   viewportH,
   cols,
   selectedId,
+  hoveredArrowKey,
 }: {
   graph: Graph;
   rows: CommitEntry[];
@@ -54,6 +56,7 @@ function CanvasGraph({
   /** 视口内实际用到的列数（由 GraphList 算好传入，决定画布宽度） */
   cols: number;
   selectedId: string | null;
+  hoveredArrowKey: string | null;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const resolvedTheme = useTheme((s) => s.resolved);
@@ -103,6 +106,43 @@ function CanvasGraph({
     }
     ctx.globalAlpha = 1;
 
+    // 长边折叠箭头（IDEA 风格 ↓ / ↑）：悬停时加柔和底晕并提亮，提示可点击跳转
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    for (const a of graph.arrows) {
+      if (a.row < firstRow || a.row > lastRow) continue;
+      const x = laneX(a.lane);
+      const cy = y(a.row);
+      const color = palette[a.colorIndex % palette.length];
+      const hovered = a.key === hoveredArrowKey;
+
+      if (hovered) {
+        ctx.beginPath();
+        ctx.arc(x, cy, 8.5, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.globalAlpha = light ? 0.16 : 0.22;
+        ctx.fill();
+      }
+
+      ctx.beginPath();
+      if (a.direction === "down") {
+        ctx.moveTo(x - 4, cy - 2.5);
+        ctx.lineTo(x, cy + 2.5);
+        ctx.lineTo(x + 4, cy - 2.5);
+      } else {
+        ctx.moveTo(x - 4, cy + 2.5);
+        ctx.lineTo(x, cy - 2.5);
+        ctx.lineTo(x + 4, cy + 2.5);
+      }
+      ctx.strokeStyle = color;
+      ctx.lineWidth = hovered ? 2.2 : 1.8;
+      ctx.globalAlpha = hovered ? 1 : light ? 0.95 : 0.88;
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    ctx.lineCap = "butt";
+    ctx.lineJoin = "miter";
+
     // 节点：列色实心 + 2px 页面底色描边，连线干净地止于节点外缘；
     // 选中 = 本体略放大 + 同色细环（ZCode 画法），不改变节点颜色。
     for (let row = firstRow; row <= lastRow; row++) {
@@ -133,7 +173,7 @@ function CanvasGraph({
         ctx.globalAlpha = 1;
       }
     }
-  }, [graph, rows, scrollTop, viewportH, cols, selectedId, resolvedTheme]);
+  }, [graph, rows, scrollTop, viewportH, cols, selectedId, hoveredArrowKey, resolvedTheme]);
 
   return (
     <canvas
@@ -158,7 +198,9 @@ export function GraphList() {
   const resetLogFilters = useRepo((s) => s.resetLogFilters);
   const selectedId = useRepo((s) => s.selectedId);
   const select = useRepo((s) => s.select);
+  const selectRefTip = useRepo((s) => s.selectRefTip);
   const loadMore = useRepo((s) => s.loadMore);
+  const logDone = useRepo((s) => s.logDone);
   const mainTab = useRepo((s) => s.mainTab);
   const savedScrollTop = useRepo((s) => s.graphScrollTop);
   const setSavedScrollTop = useRepo((s) => s.setGraphScrollTop);
@@ -214,7 +256,11 @@ export function GraphList() {
   };
 
   const rows = useMemo(() => filterCommits(commits, filter), [commits, filter]);
-  const graph = useMemo(() => computeGraph(rows), [rows]);
+  const hasMoreUnloaded = !logDone && filter.trim().length === 0;
+  const graph = useMemo(
+    () => computeGraph(rows, { hasMore: hasMoreUnloaded }),
+    [rows, hasMoreUnloaded],
+  );
 
   // 侧栏点击分支/标签/远程 → 将其 tip 提交滚动到列表顶部（行高恒定，直接换算 scrollTop）
   useEffect(() => {
@@ -229,6 +275,7 @@ export function GraphList() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(0);
+  const [hoveredArrowKey, setHoveredArrowKey] = useState<string | null>(null);
   const rafRef = useRef(0);
 
   const virtualizer = useVirtualizer({
@@ -251,6 +298,33 @@ export function GraphList() {
   }, [graph, rows, scrollTop, viewportH]);
 
   const graphW = graphWidth(viewCols);
+
+  // 当前视口内可见的长边折叠箭头：仅挂载可见项的透明按钮热区，零额外开销
+  const visibleArrows = useMemo(() => {
+    if (graph.arrows.length === 0 || viewportH <= 0) return [];
+    const first = Math.max(0, Math.floor(scrollTop / ROW_H) - 2);
+    const last = Math.min(rows.length - 1, Math.ceil((scrollTop + viewportH) / ROW_H) + 2);
+    return graph.arrows.filter((a) => a.row >= first && a.row <= last);
+  }, [graph.arrows, rows.length, scrollTop, viewportH]);
+
+  const jumpToArrow = useCallback(
+    (arrow: GraphArrow) => {
+      setHoveredArrowKey(null);
+      if (arrow.targetRow === null) {
+        // 父提交尚未加载到当前分页窗口：自动翻页加载并滚动定位
+        void selectRefTip(arrow.targetCommitId);
+        return;
+      }
+      void select(arrow.targetCommitId);
+      const el = scrollRef.current;
+      if (!el) return;
+      const targetTop = Math.max(0, arrow.targetRow * ROW_H - Math.floor(el.clientHeight / 3));
+      el.scrollTop = targetTop;
+      setScrollTop(targetTop);
+      setSavedScrollTop(targetTop);
+    },
+    [select, selectRefTip, setSavedScrollTop],
+  );
 
   // 切换仓库标签页后恢复该仓库上次的图谱滚动位置
   useEffect(() => {
@@ -376,6 +450,7 @@ export function GraphList() {
           viewportH={viewportH}
           cols={viewCols}
           selectedId={selectedId}
+          hoveredArrowKey={hoveredArrowKey}
         />
         <div
           style={{
@@ -407,6 +482,38 @@ export function GraphList() {
               onContextMenu={(e) => openCommitMenu(e, rows[vi.index])}
             />
           ))}
+          {visibleArrows.map((arrow) => {
+            const target = arrow.targetRow !== null ? rows[arrow.targetRow] : undefined;
+            const label = target
+              ? arrow.direction === "down"
+                ? `跳转到父提交 ${target.short_id.slice(0, 7)}：${target.subject}（向下 ${arrow.span} 行）`
+                : `跳转到子提交 ${target.short_id.slice(0, 7)}：${target.subject}（向上 ${arrow.span} 行）`
+              : `跳转到父提交 ${arrow.targetCommitId.slice(0, 7)}（点击加载并定位）`;
+            return (
+              <button
+                key={arrow.key}
+                type="button"
+                title={label}
+                aria-label={label}
+                onMouseEnter={() => setHoveredArrowKey(arrow.key)}
+                onMouseLeave={() => setHoveredArrowKey((k) => (k === arrow.key ? null : k))}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  jumpToArrow(arrow);
+                }}
+                style={{
+                  position: "absolute",
+                  left: laneX(arrow.lane),
+                  top: arrow.row * ROW_H + ROW_H / 2,
+                  width: 18,
+                  height: 22,
+                  transform: "translate(-50%, -50%)",
+                  zIndex: 3,
+                }}
+                className="rounded-full bg-transparent focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
+              />
+            );
+          })}
         </div>
         {commitMenu && (
           <ContextMenu

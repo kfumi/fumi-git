@@ -597,7 +597,9 @@ fn resolve_branch_ref(repo: &GitRepo, name: &str) -> GitResult<String> {
     Ok(full)
 }
 
-/// 拓扑序提交日志（children 恒排在 parent 之前），供前端建图。
+/// 按提交时间倒序的提交日志（`--date-order`：严格保证 children 恒排在 parent 之前，
+/// 按 committer date 倒序排列，与 IDEA Git Log 一致——既不像 `--topo-order` 把合并分支整块抬前，
+/// 也不像 `--author-date-order` 把 rebase 过的旧 author date 分支全部憋到共同祖先上方堆积）。
 /// 无筛选 = 侧栏可见的全部引用（分支 / 远程分支 / 标签 + 游离 HEAD）；带筛选则收窄到对应子集。
 pub fn get_log_filtered(
     repo: &GitRepo,
@@ -609,7 +611,7 @@ pub fn get_log_filtered(
     let count = limit.to_string();
     let mut args: Vec<String> = vec![
         "log".to_string(),
-        "--topo-order".to_string(),
+        "--date-order".to_string(),
         format!("--skip={skip_s}"),
         format!("--max-count={count}"),
         format!("--format={LOG_FORMAT}"),
@@ -3646,6 +3648,54 @@ mod tests {
         // feat 分支尖在 f2（feat 的最后一个提交）
         let feat_tip = page.commits.iter().find(|c| c.id == f2).unwrap();
         assert!(feat_tip.refs.contains(&"feat".to_string()));
+    }
+
+    #[test]
+    fn log_merge_orders_by_date_without_lifting_branch() {
+        let t = repo();
+        commit_as(t.path(), "a.txt", "1", "base", "Alice", "a@x.dev", 5000);
+        git(t.path(), &["checkout", "-q", "-b", "feat"]);
+        commit_as(t.path(), "f.txt", "1", "feat 1", "Alice", "a@x.dev", 4000);
+        git(t.path(), &["checkout", "-q", "main"]);
+        commit_as(t.path(), "m.txt", "1", "main 1", "Alice", "a@x.dev", 3000);
+        commit_as(t.path(), "m.txt", "2", "main 2", "Alice", "a@x.dev", 2000);
+        // 合并提交时间最新（1000s ago）：按 --date-order，老分支的 feat 1 不得被抬到 main 2 之前
+        let merge_ts = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            - 1000)
+            .to_string();
+        let out = spawn_git_env(
+            Some(t.path()),
+            &["merge", "-q", "--no-ff", "-m", "Merge feat", "feat"],
+            None,
+            &[
+                ("GIT_AUTHOR_DATE", &format!("{merge_ts} +0000")),
+                ("GIT_COMMITTER_DATE", &format!("{merge_ts} +0000")),
+            ],
+        )
+        .unwrap();
+        assert!(out.success, "merge failed: {}", out.stderr);
+
+        let r = GitRepo::open(t.path()).unwrap();
+        let page = get_log(&r, 0, 20).unwrap();
+        let subjects: Vec<&str> = page.commits.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(
+            subjects,
+            vec!["Merge feat", "main 2", "main 1", "feat 1", "base"]
+        );
+        // 严格按时间倒序
+        for pair in page.commits.windows(2) {
+            assert!(
+                pair[0].time >= pair[1].time,
+                "expected descending time: {} ({}) < {} ({})",
+                pair[0].subject,
+                pair[0].time,
+                pair[1].subject,
+                pair[1].time
+            );
+        }
     }
 
     #[test]

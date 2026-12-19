@@ -127,6 +127,21 @@ describe("windowCols / graphWidth", () => {
     expect(windowCols(gl, 0, 2)).toBe(1);
   });
 
+  it("长边折叠后中间窗口列宽收窄为 1，箭头行保底包含箭头列", () => {
+    const rows = [
+      c("merge", ["m30", "old-feat"]),
+      ...Array.from({ length: 29 }, (_, i) => c(`m${30 - i}`, [`m${29 - i}`])),
+      c("m1", ["base"]),
+      c("old-feat", ["base"]),
+      c("base"),
+    ];
+    const g = computeGraph(rows);
+    expect(g.arrows).toHaveLength(2);
+    expect(windowCols(g, 3, 28)).toBe(1);
+    expect(windowCols(g, 0, 2)).toBe(2);
+    expect(windowCols(g, 29, 32)).toBe(2);
+  });
+
   it("graphWidth 有 96px 下限（覆盖到 4 列），之后线性增长", () => {
     expect(graphWidth(1)).toBe(96);
     expect(graphWidth(4)).toBe(96); // (4+1)*18 = 90，被下限托住

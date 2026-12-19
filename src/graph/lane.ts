@@ -8,7 +8,9 @@
 // 父提交不在可见集（分页/搜索过滤）时不产线——与 ZCode 一致，不再画虚线 stub。
 
 import type { CommitEntry } from "../lib/types";
-import { createGraphLayout } from "./layoutAlgorithm";
+import { createGraphLayout, LONG_EDGE_THRESHOLD, type GraphLayoutOptions } from "./layoutAlgorithm";
+
+export { LONG_EDGE_THRESHOLD };
 
 /** 4 色循环（深色）：钴蓝 / 翡翠 / 琥珀 / 紫罗兰，在曜石底上清晰明快且互不混淆 */
 export const GRAPH_PALETTE = ["#5b9aff", "#34d399", "#f59e0b", "#c084fc"];
@@ -51,9 +53,25 @@ export interface GraphPath {
   lockedFirst: boolean;
 }
 
+export interface GraphArrow {
+  /** 唯一标识（用于 hover 高亮与 React key） */
+  key: string;
+  direction: "down" | "up";
+  row: number;
+  lane: number;
+  colorIndex: number;
+  /** 点击后跳转的目标提交 id */
+  targetCommitId: string;
+  /** 点击后跳转的目标行下标；目标尚未分页加载时为 null */
+  targetRow: number | null;
+  /** 跨越的行数；目标尚未分页加载时为 null */
+  span: number | null;
+}
+
 export interface Graph {
   nodes: Map<string, GraphNode>;
   paths: GraphPath[];
+  arrows: GraphArrow[];
   laneCount: number;
 }
 
@@ -82,6 +100,10 @@ export function windowCols(graph: Graph, firstRow: number, lastRow: number): num
   for (const n of graph.nodes.values()) {
     if (n.row < firstRow || n.row > lastRow) continue;
     if (n.lane > max) max = n.lane;
+  }
+  for (const a of graph.arrows) {
+    if (a.row < firstRow || a.row > lastRow) continue;
+    if (a.lane > max) max = a.lane;
   }
   return max + 1;
 }
@@ -130,8 +152,11 @@ export function pathCurve(
   };
 }
 
-export function computeGraph(commits: CommitEntry[]): Graph {
-  const model = createGraphLayout(commits);
+export function computeGraph(
+  commits: CommitEntry[],
+  options?: GraphLayoutOptions,
+): Graph {
+  const model = createGraphLayout(commits, options);
   const nodes = new Map<string, GraphNode>();
 
   model.vertices.forEach((vertex) => {
@@ -148,13 +173,25 @@ export function computeGraph(commits: CommitEntry[]): Graph {
     lockedFirst: line.lockedFirst,
   }));
 
-  // 列数取节点行、每行连接槽宽度、线段端点的最大值；至少 1 列。
+  const arrows: GraphArrow[] = model.arrows.map((a) => ({
+    key: `${a.direction}:${a.rowIndex}:${a.laneIndex}:${a.jumpCommitId}`,
+    direction: a.direction,
+    row: a.rowIndex,
+    lane: a.laneIndex,
+    colorIndex: a.colorIndex % GRAPH_PALETTE.length,
+    targetCommitId: a.jumpCommitId,
+    targetRow: a.jumpRowIndex,
+    span: a.span,
+  }));
+
+  // 列数取节点行、每行连接槽宽度、线段端点、箭头的最大值；至少 1 列。
   let maxLane = 0;
   for (const node of nodes.values()) maxLane = Math.max(maxLane, node.lane);
   for (const vertex of model.vertices) {
     maxLane = Math.max(maxLane, vertex.getWidthLaneIndex() - 1);
   }
   for (const path of paths) maxLane = Math.max(maxLane, path.fromLane, path.toLane);
+  for (const arrow of arrows) maxLane = Math.max(maxLane, arrow.lane);
 
-  return { nodes, paths, laneCount: Math.max(1, maxLane + 1) };
+  return { nodes, paths, arrows, laneCount: Math.max(1, maxLane + 1) };
 }
