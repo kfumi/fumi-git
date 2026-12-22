@@ -97,12 +97,50 @@ pub fn classify(root: &Path, gitdir: &Path, common_dir: &Path, paths: &[PathBuf]
             Some(std::path::Component::Normal(name)) if name == "refs" || name == "packed-refs" => {
                 c.refs = true
             }
-            // `<common>/worktrees/<name>/**` 是工作树的注册信息（index / HEAD / locked 都在里面）
-            Some(std::path::Component::Normal(name)) if name == "worktrees" => c.worktrees = true,
+            // `<common>/worktrees` 本身、`<common>/worktrees/<name>` 目录自身、
+            // 或决定 `git worktree list --porcelain` 输出的注册文件才置 worktrees；
+            // 其余高频运行时文件（index / *.lock / logs/** / FETCH_HEAD 等）一律忽略。
+            Some(std::path::Component::Normal(name)) if name == "worktrees" => {
+                if is_worktree_metadata_path(comps) {
+                    c.worktrees = true;
+                }
+            }
             _ => {} // objects / logs / 各类 lock 等：不改变可见数据面
         }
     }
     c
+}
+
+/// 判断 `<common>/worktrees/` 之后的相对路径是否会影响 `git worktree list --porcelain`。
+fn is_worktree_metadata_path(mut rest: std::path::Components<'_>) -> bool {
+    match rest.next() {
+        // `<common>/worktrees` 目录本身
+        None => true,
+        Some(std::path::Component::Normal(_wt_name)) => match rest.next() {
+            // `<common>/worktrees/<name>` 目录本身（增删 / 重命名）
+            None => true,
+            // 仅直接子级注册文件（排除 logs/HEAD 等更深层路径）
+            Some(std::path::Component::Normal(file)) if rest.next().is_none() => matches!(
+                file.to_str(),
+                Some("gitdir" | "HEAD" | "locked" | "commondir" | "prunable")
+            ),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// 仅响应可能改变可见数据面的文件系统事件；忽略纯访问（Access）与纯元数据（Metadata）事件。
+/// Windows `notify` 对 `FILE_ACTION_MODIFIED` 统一发 `ModifyKind::Any`，必须保留。
+fn is_relevant_event_kind(kind: notify::EventKind) -> bool {
+    use notify::event::{EventKind, ModifyKind};
+    matches!(
+        kind,
+        EventKind::Create(_)
+            | EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Name(_) | ModifyKind::Any)
+            | EventKind::Remove(_)
+            | EventKind::Any
+    )
 }
 
 /// 尾沿防抖窗口里累积的待发分类
@@ -152,10 +190,13 @@ pub fn start_with_sink(
     let cb_cancelled = Arc::clone(&cancelled);
     let mut watcher = notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
         let Ok(event) = res else { return };
-        if cb_cancelled.load(Ordering::Acquire) {
+        if cb_cancelled.load(Ordering::Acquire) || !is_relevant_event_kind(event.kind) {
             return;
         }
         let change = classify(&watch_root, &flush_gitdir, &flush_common, &event.paths);
+        if change.is_empty() {
+            return;
+        }
         schedule_change(&pending, &cb_cancelled, &sink, debounce, change);
     })?;
     // 主仓下 gitdir == common_dir，别重复 watch（notify 会报重复注册）
@@ -389,21 +430,58 @@ mod tests {
 
     #[test]
     fn worktrees_dir_of_other_worktrees_sets_worktrees() {
-        // 别的工作树目录出现 / 消失 = 工作树列表变了，与提交历史无关。
+        // 别的工作树目录出现 / 消失 / 注册文件变动 = 工作树列表变了，与提交历史无关。
         // 用主仓视角（gitdir == common_dir）避免与「本工作树 gitdir」混淆。
         let root = PathBuf::from("repo");
         let git = root.join(".git");
-        let c = classify(
-            &root,
-            &git,
-            &git,
-            &[git.join("worktrees").join("other").join("gitdir")],
-        );
-        assert_eq!(c, RepoChange { worktrees: true, ..Default::default() });
-        assert!(!c.needs_log(), "工作树列表变不改变提交历史视图");
-        // 目录本身被删掉（notify 报的是父目录）
-        let c2 = classify(&root, &git, &git, &[git.join("worktrees")]);
-        assert_eq!(c2, RepoChange { worktrees: true, ..Default::default() });
+        for rel in [
+            git.join("worktrees").join("other").join("gitdir"),
+            git.join("worktrees").join("other").join("HEAD"),
+            git.join("worktrees").join("other").join("locked"),
+            git.join("worktrees").join("other").join("commondir"),
+            git.join("worktrees").join("other").join("prunable"),
+            git.join("worktrees").join("other"),
+            git.join("worktrees"),
+        ] {
+            let c = classify(&root, &git, &git, &[rel.clone()]);
+            assert_eq!(
+                c,
+                RepoChange { worktrees: true, ..Default::default() },
+                "{} 应置 worktrees",
+                rel.display()
+            );
+            assert!(!c.needs_log(), "工作树列表变不改变提交历史视图");
+        }
+
+        // 高频运行时噪音：index / lock / FETCH_HEAD / logs/HEAD 等不应触发 worktree list
+        for noise in [
+            git.join("worktrees").join("other").join("index"),
+            git.join("worktrees").join("other").join("index.lock"),
+            git.join("worktrees").join("other").join("HEAD.lock"),
+            git.join("worktrees").join("other").join("FETCH_HEAD"),
+            git.join("worktrees").join("other").join("ORIG_HEAD"),
+            git.join("worktrees").join("other").join("COMMIT_EDITMSG"),
+            git.join("worktrees").join("other").join("logs").join("HEAD"),
+        ] {
+            let c = classify(&root, &git, &git, &[noise.clone()]);
+            assert!(c.is_empty(), "{} 不应触发任何刷新：{c:?}", noise.display());
+        }
+    }
+
+    #[test]
+    fn event_kind_filter_ignores_access_and_metadata_only() {
+        use notify::event::{AccessKind, CreateKind, DataChange, EventKind, MetadataKind, ModifyKind, RemoveKind, RenameMode};
+
+        assert!(is_relevant_event_kind(EventKind::Create(CreateKind::File)));
+        assert!(is_relevant_event_kind(EventKind::Remove(RemoveKind::Any)));
+        assert!(is_relevant_event_kind(EventKind::Modify(ModifyKind::Any)));
+        assert!(is_relevant_event_kind(EventKind::Modify(ModifyKind::Data(DataChange::Content))));
+        assert!(is_relevant_event_kind(EventKind::Modify(ModifyKind::Name(RenameMode::To))));
+        assert!(is_relevant_event_kind(EventKind::Any));
+
+        assert!(!is_relevant_event_kind(EventKind::Access(AccessKind::Read)));
+        assert!(!is_relevant_event_kind(EventKind::Modify(ModifyKind::Metadata(MetadataKind::WriteTime))));
+        assert!(!is_relevant_event_kind(EventKind::Other));
     }
 
     #[test]

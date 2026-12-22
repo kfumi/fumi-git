@@ -117,6 +117,27 @@ fn spawn_detached<S: AsRef<OsStr>>(
 }
 
 #[cfg(windows)]
+fn build_cmd_c_raw_arg(resolved: &Path, args: &[String]) -> String {
+    let mut inner = format!("\"{}\"", resolved.to_string_lossy());
+    for arg in args {
+        inner.push(' ');
+        inner.push('"');
+        inner.push_str(arg);
+        inner.push('"');
+    }
+    // cmd.exe /d /s /c 会剥离命令串最外层一对引号，再套一层引号避免带空格路径被截断。
+    format!("\"{inner}\"")
+}
+
+/// 从 PATH 找到的 CLI（如 `<root>\bin\code.cmd`）反推同安装目录下的 GUI 可执行文件。
+#[cfg(windows)]
+fn gui_exe_from_cli(cli: &Path, exe_name: &str) -> Option<PathBuf> {
+    let root = cli.parent()?.parent()?;
+    let candidate = root.join(exe_name);
+    candidate.is_file().then_some(candidate)
+}
+
+#[cfg(windows)]
 fn spawn_windows_cli(resolved: &Path, args: &[String]) -> Result<(), String> {
     let is_script = resolved
         .extension()
@@ -124,15 +145,20 @@ fn spawn_windows_cli(resolved: &Path, args: &[String]) -> Result<(), String> {
         .map(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
         .unwrap_or(false);
     if is_script {
+        use std::os::windows::process::CommandExt;
         let comspec = std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
-        let mut full_args = vec![
-            "/d".to_string(),
-            "/s".to_string(),
-            "/c".to_string(),
-            resolved.to_string_lossy().into_owned(),
-        ];
-        full_args.extend(args.iter().cloned());
-        spawn_detached(comspec, &full_args, true)
+        let mut cmd = Command::new(comspec);
+        cmd.arg("/d")
+            .arg("/s")
+            .arg("/c")
+            .raw_arg(build_cmd_c_raw_arg(resolved, args))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        cmd.spawn()
+            .map(|_| ())
+            .map_err(|e| format!("{}: {e}", resolved.to_string_lossy()))
     } else {
         spawn_detached(resolved, args, false)
     }
@@ -258,6 +284,9 @@ fn open_vscode(abs: &str) -> Result<(), String> {
             return spawn_detached(exe, &[abs], false);
         }
         if let Some(cli) = find_in_path(&["code.cmd", "code.exe", "code"]) {
+            if let Some(exe) = gui_exe_from_cli(&cli, "Code.exe") {
+                return spawn_detached(exe, &[abs], false);
+            }
             return spawn_windows_cli(&cli, &[abs.to_string()]);
         }
         Err("未找到 VS Code，请确认已安装或已加入 PATH".into())
@@ -305,6 +334,9 @@ fn open_cursor(abs: &str) -> Result<(), String> {
             return spawn_detached(exe, &[abs], false);
         }
         if let Some(cli) = find_in_path(&["cursor.cmd", "cursor.exe", "cursor"]) {
+            if let Some(exe) = gui_exe_from_cli(&cli, "Cursor.exe") {
+                return spawn_detached(exe, &[abs], false);
+            }
             return spawn_windows_cli(&cli, &[abs.to_string()]);
         }
         Err("未找到 Cursor，请确认已安装或已加入 PATH".into())
@@ -438,5 +470,60 @@ mod tests {
         let missing = dir.path().join("nope.txt");
         assert!(reveal_in_explorer(&missing).is_err());
         assert!(open_file_with(&missing, OpenTarget::VsCode).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn build_cmd_c_raw_arg_wraps_script_and_args() {
+        let script = Path::new(r"D:\Program Files\Microsoft VS Code\bin\code.cmd");
+        let raw = build_cmd_c_raw_arg(script, &[r"D:\My Projects\demo".to_string()]);
+        assert_eq!(
+            raw,
+            r#"""D:\Program Files\Microsoft VS Code\bin\code.cmd" "D:\My Projects\demo"""#
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn gui_exe_from_cli_finds_sibling_parent_exe() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Microsoft VS Code");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = root.join("Code.exe");
+        let cli = bin.join("code.cmd");
+        std::fs::write(&exe, b"").unwrap();
+        std::fs::write(&cli, b"").unwrap();
+
+        assert_eq!(gui_exe_from_cli(&cli, "Code.exe"), Some(exe));
+        assert_eq!(gui_exe_from_cli(&cli, "Cursor.exe"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cmd_c_raw_arg_executes_spaced_script_and_arg() {
+        use std::os::windows::process::CommandExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let spaced_dir = dir.path().join("Microsoft VS Code").join("bin");
+        std::fs::create_dir_all(&spaced_dir).unwrap();
+        let script = spaced_dir.join("echo-arg.cmd");
+        let out_file = dir.path().join("out.txt");
+        let target_arg = dir.path().join("My Repo With Spaces");
+        let body = format!("@echo off\r\necho %~1>\"{}\"\r\n", out_file.display());
+        std::fs::write(&script, body).unwrap();
+
+        let raw = build_cmd_c_raw_arg(&script, &[target_arg.to_string_lossy().into_owned()]);
+        let status = Command::new("cmd.exe")
+            .arg("/d")
+            .arg("/s")
+            .arg("/c")
+            .raw_arg(raw)
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .unwrap();
+        assert!(status.success(), "cmd.exe exit status: {status}");
+        let written = std::fs::read_to_string(&out_file).unwrap();
+        assert_eq!(written.trim(), target_arg.to_string_lossy());
     }
 }
