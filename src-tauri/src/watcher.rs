@@ -75,7 +75,21 @@ impl RepoChange {
 /// - `<common>/worktrees/**` → worktrees（工作树列表变了，与提交历史无关）
 /// - 其余 git 内部路径（objects / logs / 各类 lock）→ 不置位
 /// - 落在 `root` 之下 → worktree
+#[cfg(test)]
 pub fn classify(root: &Path, gitdir: &Path, common_dir: &Path, paths: &[PathBuf]) -> RepoChange {
+    classify_event(root, gitdir, common_dir, notify::EventKind::Any, paths)
+}
+
+/// 按路径与事件类型分类。对 `<common>/worktrees` 及其直接子目录，忽略 `Modify(Any/Data/Metadata)`，
+/// 避免 Windows NTFS 在子目录内增删被忽略文件（如 `index.lock`）时附带发出的父目录变更事件
+/// 误触发 `git worktree list --porcelain`。
+pub fn classify_event(
+    root: &Path,
+    gitdir: &Path,
+    common_dir: &Path,
+    kind: notify::EventKind,
+    paths: &[PathBuf],
+) -> RepoChange {
     let mut c = RepoChange::default();
     for p in paths {
         // 先试 gitdir，再试 common_dir；两者在 linked worktree 下互不包含
@@ -97,11 +111,11 @@ pub fn classify(root: &Path, gitdir: &Path, common_dir: &Path, paths: &[PathBuf]
             Some(std::path::Component::Normal(name)) if name == "refs" || name == "packed-refs" => {
                 c.refs = true
             }
-            // `<common>/worktrees` 本身、`<common>/worktrees/<name>` 目录自身、
-            // 或决定 `git worktree list --porcelain` 输出的注册文件才置 worktrees；
-            // 其余高频运行时文件（index / *.lock / logs/** / FETCH_HEAD 等）一律忽略。
+            // `<common>/worktrees` 本身、`<common>/worktrees/<name>` 目录自身只响应结构性变更（增删/重命名）；
+            // 决定 `git worktree list --porcelain` 输出的直接子级注册文件响应所有相关事件；
+            // 其余高频运行时文件（index / *.lock / logs/** / FETCH_HEAD 等）及其引发的父目录 Modify(Any) 一律忽略。
             Some(std::path::Component::Normal(name)) if name == "worktrees" => {
-                if is_worktree_metadata_path(comps) {
+                if is_worktree_event(comps, kind) {
                     c.worktrees = true;
                 }
             }
@@ -111,14 +125,28 @@ pub fn classify(root: &Path, gitdir: &Path, common_dir: &Path, paths: &[PathBuf]
     c
 }
 
-/// 判断 `<common>/worktrees/` 之后的相对路径是否会影响 `git worktree list --porcelain`。
-fn is_worktree_metadata_path(mut rest: std::path::Components<'_>) -> bool {
+/// 目录本身只响应结构性变更（创建 / 删除 / 重命名 / 兜底 Any）；
+/// Windows `ReadDirectoryChangesW` 在目录内任意文件增删时会给父目录发 `FILE_ACTION_MODIFIED`（`Modify(Any)`），
+/// 不代表工作树列表变化。
+fn is_structural_event_kind(kind: notify::EventKind) -> bool {
+    use notify::event::{EventKind, ModifyKind};
+    matches!(
+        kind,
+        EventKind::Create(_)
+            | EventKind::Remove(_)
+            | EventKind::Modify(ModifyKind::Name(_))
+            | EventKind::Any
+    )
+}
+
+/// 判断 `<common>/worktrees/` 之后的相对路径与事件类型是否会影响 `git worktree list --porcelain`。
+fn is_worktree_event(mut rest: std::path::Components<'_>, kind: notify::EventKind) -> bool {
     match rest.next() {
         // `<common>/worktrees` 目录本身
-        None => true,
+        None => is_structural_event_kind(kind),
         Some(std::path::Component::Normal(_wt_name)) => match rest.next() {
-            // `<common>/worktrees/<name>` 目录本身（增删 / 重命名）
-            None => true,
+            // `<common>/worktrees/<name>` 目录本身（增删 / 重命名）；忽略 NTFS 冒泡的 Modify(Any)
+            None => is_structural_event_kind(kind),
             // 仅直接子级注册文件（排除 logs/HEAD 等更深层路径）
             Some(std::path::Component::Normal(file)) if rest.next().is_none() => matches!(
                 file.to_str(),
@@ -193,7 +221,13 @@ pub fn start_with_sink(
         if cb_cancelled.load(Ordering::Acquire) || !is_relevant_event_kind(event.kind) {
             return;
         }
-        let change = classify(&watch_root, &flush_gitdir, &flush_common, &event.paths);
+        let change = classify_event(
+            &watch_root,
+            &flush_gitdir,
+            &flush_common,
+            event.kind,
+            &event.paths,
+        );
         if change.is_empty() {
             return;
         }
@@ -482,6 +516,64 @@ mod tests {
         assert!(!is_relevant_event_kind(EventKind::Access(AccessKind::Read)));
         assert!(!is_relevant_event_kind(EventKind::Modify(ModifyKind::Metadata(MetadataKind::WriteTime))));
         assert!(!is_relevant_event_kind(EventKind::Other));
+    }
+
+    #[test]
+    fn worktree_dir_modify_any_is_ignored_but_structural_and_metadata_files_trigger() {
+        use notify::event::{CreateKind, DataChange, EventKind, ModifyKind, RemoveKind, RenameMode};
+
+        let root = PathBuf::from("repo");
+        let git = root.join(".git");
+        let wt_root = git.join("worktrees");
+        let wt_dir = wt_root.join("other");
+
+        // Windows NTFS 在 worktrees/<name>/ 内创建/删除 index.lock 时会给父目录发 Modify(Any)：必须忽略
+        for dir_path in [&wt_root, &wt_dir] {
+            for noisy_kind in [
+                EventKind::Modify(ModifyKind::Any),
+                EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+            ] {
+                let c = classify_event(&root, &git, &git, noisy_kind, &[dir_path.clone()]);
+                assert!(
+                    c.is_empty(),
+                    "{} ({noisy_kind:?}) 不应触发 worktrees 刷新：{c:?}",
+                    dir_path.display()
+                );
+            }
+
+            // 目录自身的增删/重命名仍应触发 worktrees 刷新
+            for structural_kind in [
+                EventKind::Create(CreateKind::Any),
+                EventKind::Remove(RemoveKind::Any),
+                EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+            ] {
+                let c = classify_event(&root, &git, &git, structural_kind, &[dir_path.clone()]);
+                assert_eq!(
+                    c,
+                    RepoChange { worktrees: true, ..Default::default() },
+                    "{} ({structural_kind:?}) 应触发 worktrees 刷新",
+                    dir_path.display()
+                );
+            }
+        }
+
+        // 注册元数据文件本身的 Modify(Any) 必须继续触发
+        for meta in ["gitdir", "HEAD", "locked", "commondir", "prunable"] {
+            let p = wt_dir.join(meta);
+            let c = classify_event(
+                &root,
+                &git,
+                &git,
+                EventKind::Modify(ModifyKind::Any),
+                &[p.clone()],
+            );
+            assert_eq!(
+                c,
+                RepoChange { worktrees: true, ..Default::default() },
+                "{} 的 Modify(Any) 应触发 worktrees 刷新",
+                p.display()
+            );
+        }
     }
 
     #[test]
