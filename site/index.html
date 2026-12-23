@@ -1,0 +1,840 @@
+<!doctype html>
+<html lang="zh-CN" data-mode="dark" data-accent="mono">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FumiGit — 提交图谱是主角的开源 Git 桌面客户端</title>
+    <meta
+      name="description"
+      content="面向开发者的开源 Git 桌面客户端。Tauri 2 构建，以提交图谱为第一操作面，底层 100% 调用真实 git CLI，本地优先、开源免费。"
+    />
+    <meta property="og:title" content="FumiGit — 提交图谱是主角的开源 Git 桌面客户端" />
+    <meta
+      property="og:description"
+      content="Tauri 2（Rust + React 19）构建的开源 Git 桌面客户端。ZCode 式分支拓扑布局、增强 Diff、三方冲突解决、Worktree 一等公民支持与实时真实 Git 命令日志。"
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="./assets/screen-dark.png" />
+    <meta name="theme-color" content="#09090b" />
+    <link rel="icon" type="image/png" href="./assets/favicon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&family=Noto+Sans+SC:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <!-- Subtle editorial grain & top glow -->
+    <div class="grain-overlay" aria-hidden="true"></div>
+
+    <!-- Navigation -->
+    <header class="site-header" id="top">
+      <div class="container header-inner">
+        <a href="#top" class="brand" aria-label="FumiGit 首页">
+          <img src="./assets/app-icon.png" alt="" class="brand-icon" width="28" height="28" />
+          <span class="brand-name">FumiGit</span>
+          <span class="brand-badge font-mono" id="nav-version">v0.1.0</span>
+        </a>
+
+        <nav class="nav-links" aria-label="主导航">
+          <a href="#showcase">界面</a>
+          <a href="#philosophy">设计理念</a>
+          <a href="#features">核心特性</a>
+          <a href="#architecture">架构</a>
+          <a href="#download">下载</a>
+        </nav>
+
+        <div class="header-actions">
+          <button
+            type="button"
+            class="icon-action"
+            id="theme-toggle"
+            aria-label="切换深色与浅色主题"
+            title="切换深色 / 浅色主题"
+          >
+            <svg class="icon-sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+            </svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+            </svg>
+          </button>
+
+          <a
+            href="https://github.com/kfumi/fumi-git"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-ghost header-gh"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+              <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
+            </svg>
+            <span>GitHub</span>
+          </a>
+
+          <a href="#download" class="btn btn-primary">下载</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <!-- Hero Section -->
+      <section class="hero">
+        <div class="hero-backdrop" aria-hidden="true">
+          <div class="dot-grid"></div>
+          <div class="hero-glow"></div>
+          <!-- Living Commit Graph Motif (mirrors FumiGit's branch topology DNA) -->
+          <svg class="hero-graph-svg" viewBox="0 0 1280 560" fill="none" preserveAspectRatio="xMidYMin slice">
+            <defs>
+              <linearGradient id="lane-fade" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="white" stop-opacity="0" />
+                <stop offset="22%" stop-color="white" stop-opacity="1" />
+                <stop offset="80%" stop-color="white" stop-opacity="0.7" />
+                <stop offset="100%" stop-color="white" stop-opacity="0" />
+              </linearGradient>
+              <mask id="hero-mask">
+                <rect width="1280" height="560" fill="url(#lane-fade)" />
+              </mask>
+            </defs>
+            <g mask="url(#hero-mask)">
+              <!-- Left branch topology -->
+              <path d="M116 20 L116 540" stroke="var(--graph-blue)" stroke-opacity="0.28" stroke-width="2" />
+              <path d="M116 116 C116 164, 174 164, 174 212 L174 344 C174 392, 116 392, 116 440" stroke="var(--graph-green)" stroke-opacity="0.34" stroke-width="2" />
+              <path d="M174 212 C174 252, 224 252, 224 294 L224 388" stroke="var(--graph-amber)" stroke-opacity="0.28" stroke-width="2" />
+              <path d="M116 20 L116 540" stroke="var(--graph-blue)" stroke-width="2" class="graph-pulse" />
+              <path d="M116 116 C116 164, 174 164, 174 212 L174 344 C174 392, 116 392, 116 440" stroke="var(--graph-green)" stroke-width="2" class="graph-pulse-slow" />
+
+              <circle cx="116" cy="116" r="5" fill="var(--graph-blue)" stroke="var(--bg)" stroke-width="2.5" />
+              <circle cx="174" cy="212" r="5" fill="var(--graph-green)" stroke="var(--bg)" stroke-width="2.5" />
+              <circle cx="224" cy="294" r="4.5" fill="var(--graph-amber)" stroke="var(--bg)" stroke-width="2.5" />
+              <circle cx="174" cy="344" r="4.5" fill="var(--graph-green)" stroke="var(--bg)" stroke-width="2.5" />
+              <circle cx="116" cy="440" r="5" fill="var(--graph-blue)" stroke="var(--bg)" stroke-width="2.5" />
+
+              <!-- Right branch topology -->
+              <path d="M1164 20 L1164 540" stroke="var(--graph-blue)" stroke-opacity="0.28" stroke-width="2" />
+              <path d="M1164 96 C1164 148, 1106 148, 1106 196 L1106 324 C1106 376, 1164 376, 1164 424" stroke="var(--graph-amber)" stroke-opacity="0.34" stroke-width="2" />
+              <path d="M1106 196 C1106 238, 1058 238, 1058 282 L1058 372" stroke="var(--graph-green)" stroke-opacity="0.28" stroke-width="2" />
+              <path d="M1164 96 C1164 148, 1106 148, 1106 196 L1106 324 C1106 376, 1164 376, 1164 424" stroke="var(--graph-amber)" stroke-width="2" class="graph-pulse-slow" />
+
+              <circle cx="1164" cy="96" r="5" fill="var(--graph-blue)" stroke="var(--bg)" stroke-width="2.5" />
+              <circle cx="1106" cy="196" r="5" fill="var(--graph-amber)" stroke="var(--bg)" stroke-width="2.5" />
+              <circle cx="1058" cy="282" r="4.5" fill="var(--graph-green)" stroke="var(--bg)" stroke-width="2.5" />
+              <circle cx="1164" cy="424" r="5" fill="var(--graph-blue)" stroke="var(--bg)" stroke-width="2.5" />
+            </g>
+          </svg>
+        </div>
+
+        <div class="container hero-content">
+          <div class="eyebrow rise" style="--delay: 0ms">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            <span class="font-mono">Tauri 2</span>
+            <span class="eyebrow-sep">·</span>
+            <span>Rust + React 19</span>
+            <span class="eyebrow-sep">·</span>
+            <span>Apache-2.0 开源</span>
+          </div>
+
+          <h1 class="hero-title rise" style="--delay: 70ms">
+            提交图谱，<span class="hero-title-accent">本该是主角。</span>
+          </h1>
+
+          <p class="hero-lead rise" style="--delay: 140ms">
+            面向开发者的开源 Git 桌面客户端。以高密度分支拓扑图谱作为第一操作面，底层 100% 调用你本机的真实
+            <code class="inline-code">git</code> CLI——钩子、签名、凭据与配置天然完全一致。
+          </p>
+
+          <div class="hero-cta rise" style="--delay: 210ms">
+            <a href="#download" class="btn btn-primary btn-lg" id="hero-download-btn">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              <span id="hero-download-label">下载 FumiGit</span>
+            </a>
+
+            <a
+              href="https://github.com/kfumi/fumi-git"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn btn-outline btn-lg"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+                <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
+              </svg>
+              <span>查看源码</span>
+            </a>
+
+            <button
+              type="button"
+              class="clone-pill font-mono"
+              data-copy="git clone https://github.com/kfumi/fumi-git.git"
+              title="点击复制克隆命令"
+            >
+              <span class="clone-prefix">$</span>
+              <span>git clone kfumi/fumi-git</span>
+              <span class="copy-state">复制</span>
+            </button>
+          </div>
+
+          <div class="hero-metrics rise" style="--delay: 280ms">
+            <div class="metric-item">
+              <span class="metric-dot dot-green"></span>
+              <span>本地优先 · 无需账号</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-dot dot-blue"></span>
+              <span>真实 git CLI · 拒绝黑盒重写</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-dot dot-amber"></span>
+              <span>Windows 首发 · 支持 macOS / Linux 构建</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Product Showcase Stage -->
+        <div class="container showcase-wrap rise" id="showcase" style="--delay: 320ms">
+          <div class="showcase-controls">
+            <div class="view-tabs" role="tablist" aria-label="界面视图切换">
+              <button type="button" class="view-tab is-active" role="tab" aria-selected="true" data-screen="dark">
+                <span class="tab-dot dot-blue"></span>
+                <span>深色工作台 · 图谱与 Diff</span>
+              </button>
+              <button type="button" class="view-tab" role="tab" aria-selected="false" data-screen="light">
+                <span class="tab-dot dot-amber"></span>
+                <span>浅色主题 · 瓷白高对比</span>
+              </button>
+              <button type="button" class="view-tab" role="tab" aria-selected="false" data-screen="log">
+                <span class="tab-dot dot-green"></span>
+                <span>Git 命令日志抽屉</span>
+              </button>
+            </div>
+
+            <button type="button" class="zoom-trigger" id="open-lightbox" title="点击放大查看高清截图">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="15 3 21 3 21 9"></polyline>
+                <polyline points="9 21 3 21 3 15"></polyline>
+                <line x1="21" y1="3" x2="14" y2="10"></line>
+                <line x1="3" y1="21" x2="10" y2="14"></line>
+              </svg>
+              <span>高清大图</span>
+            </button>
+          </div>
+
+          <div class="window-frame">
+            <div class="window-viewport">
+              <img
+                src="./assets/screen-dark.png"
+                alt="FumiGit 深色工作台界面：提交图谱、提交详情与语法高亮 Diff 同屏展示"
+                class="showcase-img is-active"
+                data-screen-img="dark"
+                loading="eager"
+              />
+              <img
+                src="./assets/screen-light.png"
+                alt="FumiGit 浅色主题界面：瓷白高对比度三栏工作台"
+                class="showcase-img"
+                data-screen-img="light"
+                loading="lazy"
+              />
+              <img
+                src="./assets/screen-log.png"
+                alt="FumiGit 底部 Git 命令日志抽屉：实时展示每次执行的真实 git 命令与耗时"
+                class="showcase-img"
+                data-screen-img="log"
+                loading="lazy"
+              />
+            </div>
+
+            <div class="window-caption">
+              <div class="caption-badge font-mono" id="screen-tag">REAL CAPTURE · FUMI-GIT REPO</div>
+              <p class="caption-text" id="screen-caption">
+                三栏工作台同屏：左侧分支与工作树导航，中央 ZCode 式 Canvas 提交图谱，右侧上下文自适应的提交详情与语法高亮多标签 Diff。
+              </p>
+            </div>
+          </div>
+
+          <!-- Interactive Accent & Theme Studio Bar -->
+          <div class="studio-bar">
+            <div class="studio-bar-label">
+              <span class="font-mono studio-kicker">LIVE PREVIEW</span>
+              <span>即时体验 FumiGit 内置的 6 套强调色与明暗模式</span>
+            </div>
+
+            <div class="studio-controls">
+              <div class="accent-swatches" role="radiogroup" aria-label="强调色预设">
+                <button type="button" class="swatch is-active" data-accent-pick="mono" aria-checked="true" role="radio" title="极简黑白">
+                  <span class="swatch-dot" style="background: linear-gradient(135deg, #f4f4f5 50%, #27272a 50%)"></span>
+                  <span>黑白</span>
+                </button>
+                <button type="button" class="swatch" data-accent-pick="blue" aria-checked="false" role="radio" title="精密钴蓝">
+                  <span class="swatch-dot" style="background: #3b82f6"></span>
+                  <span>钴蓝</span>
+                </button>
+                <button type="button" class="swatch" data-accent-pick="emerald" aria-checked="false" role="radio" title="翡翠松绿">
+                  <span class="swatch-dot" style="background: #10b981"></span>
+                  <span>松绿</span>
+                </button>
+                <button type="button" class="swatch" data-accent-pick="amber" aria-checked="false" role="radio" title="琥珀暖金">
+                  <span class="swatch-dot" style="background: #f59e0b"></span>
+                  <span>暖金</span>
+                </button>
+                <button type="button" class="swatch" data-accent-pick="vermilion" aria-checked="false" role="radio" title="朱砂赤印">
+                  <span class="swatch-dot" style="background: #e05238"></span>
+                  <span>朱砂</span>
+                </button>
+                <button type="button" class="swatch" data-accent-pick="violet" aria-checked="false" role="radio" title="鸢尾冷紫">
+                  <span class="swatch-dot" style="background: #8b5cf6"></span>
+                  <span>冷紫</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Philosophy + Live Git CLI Transparency Section -->
+      <section class="section" id="philosophy">
+        <div class="container">
+          <div class="section-head reveal">
+            <span class="section-kicker font-mono">01 / WHY FUMIGIT</span>
+            <h2 class="section-title">为什么再造一个 Git 客户端？</h2>
+            <p class="section-desc">
+              许多客户端把历史折叠进二级菜单，或用第三方库重写 Git 导致行为偏离终端。FumiGit 从第一天起就写死了三条不可逾越的工程原则。
+            </p>
+          </div>
+
+          <div class="philosophy-grid">
+            <div class="pillars reveal">
+              <article class="pillar-card">
+                <div class="pillar-num font-mono">01</div>
+                <div>
+                  <h3>图谱是第一操作面</h3>
+                  <p>
+                    历史拓扑、分支演进与提交关系占据舞台中央。工作区改动与提交 Diff 围绕图谱组织，右栏默认收起、按上下文自动显隐，不抢夺你的专注视野。
+                  </p>
+                </div>
+              </article>
+
+              <article class="pillar-card">
+                <div class="pillar-num font-mono">02</div>
+                <div>
+                  <h3>不重写 Git，只拥抱真实 CLI</h3>
+                  <p>
+                    所有读写全部通过 Rust 后端 spawn 本机真实 <code class="inline-code">git</code> 进程并解析 porcelain 输出。你的
+                    <code class="inline-code">~/.gitconfig</code>、<code class="inline-code">core.hooksPath</code>、SSH agent、GPG/SSH 签名、LFS 与凭据助手全部零差异生效。
+                  </p>
+                </div>
+              </article>
+
+              <article class="pillar-card">
+                <div class="pillar-num font-mono">03</div>
+                <div>
+                  <h3>本地优先，AI 默认关闭且严守只读</h3>
+                  <p>
+                    无需注册账号、不依赖任何云服务，打开目录即工作。AI 功能默认彻底关闭；按需开启后也仅产出内存建议，永不静默
+                    <code class="inline-code">git add</code> 或自动提交，密钥仅存操作系统凭据库。
+                  </p>
+                </div>
+              </article>
+            </div>
+
+            <!-- Interactive Real Git Command Log Inspector -->
+            <div class="terminal-panel reveal">
+              <div class="terminal-header">
+                <div class="terminal-title">
+                  <span class="terminal-prompt font-mono">&gt;_</span>
+                  <span>Git 命令日志抽屉</span>
+                  <span class="kbd font-mono">Ctrl + `</span>
+                </div>
+                <div class="terminal-tabs" role="tablist" aria-label="命令场景切换">
+                  <button type="button" class="term-tab is-active" data-cmd-scene="graph">加载图谱</button>
+                  <button type="button" class="term-tab" data-cmd-scene="worktree">工作树</button>
+                  <button type="button" class="term-tab" data-cmd-scene="diff">提交详情</button>
+                  <button type="button" class="term-tab" data-cmd-scene="write">安全写操作</button>
+                </div>
+              </div>
+
+              <div class="terminal-body font-mono" id="terminal-log-list" aria-live="polite">
+                <!-- Populated dynamically by app.js -->
+              </div>
+
+              <div class="terminal-footer">
+                <span class="terminal-note">每一条底层 git 命令、毫秒耗时与退出码都透明可见，点击任意行即可复制。</span>
+                <span class="terminal-status font-mono"><span class="status-dot"></span> exit 0</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Bento Features Section -->
+      <section class="section section-alt" id="features">
+        <div class="container">
+          <div class="section-head reveal">
+            <span class="section-kicker font-mono">02 / CRAFTED CAPABILITIES</span>
+            <h2 class="section-title">围绕提交图谱打磨的日常全链路</h2>
+            <p class="section-desc">
+              从日常暂存、精准局部提交，到多分支变基、三方冲突解决与多工作树并行开发，每个细节都按真实工程场景打磨。
+            </p>
+          </div>
+
+          <div class="bento-grid">
+            <!-- Bento 1: Graph & Long Edge Folding (span 7) -->
+            <article class="bento-card bento-span-7 reveal">
+              <div class="bento-top">
+                <span class="bento-tag font-mono">CANVAS GRAPH</span>
+                <button type="button" class="mini-toggle" id="edge-fold-toggle" aria-pressed="true">
+                  <span class="mini-toggle-dot"></span>
+                  <span id="edge-fold-label">长边折叠：已开启（≥30 行）</span>
+                </button>
+              </div>
+              <h3>ZCode 式紧凑分支布局与长边折叠</h3>
+              <p>
+                采用逐行连接槽算法与 <code class="inline-code">--date-order</code> 排序，多分支仓库依然紧致清晰。跨度 ≥30 行的父子长边自动折叠为可点击跳转的同色
+                <code class="inline-code">↓ / ↑</code> 箭头，视口按需自适应宽度，彻底告别几十列竖线撑爆屏幕。
+              </p>
+
+              <!-- Interactive Mini Graph Visualization -->
+              <div class="mini-graph-demo" id="mini-graph-demo" data-folded="true">
+                <div class="mini-graph-rows">
+                  <div class="mg-row is-selected">
+                    <div class="mg-lanes">
+                      <span class="mg-node node-blue is-ring"></span>
+                    </div>
+                    <div class="mg-msg">
+                      <span class="mg-pill pill-head">HEAD</span>
+                      <span class="mg-pill pill-branch">main</span>
+                      <span class="mg-subject">feat(graph): 支持跨度 ≥30 行长边折叠与点击跳转</span>
+                    </div>
+                    <span class="mg-hash font-mono">ae734b3</span>
+                  </div>
+
+                  <div class="mg-row">
+                    <div class="mg-lanes">
+                      <span class="mg-line line-blue"></span>
+                      <span class="mg-fold-arrow arrow-down" title="点击跳转到父提交 b23998a">↓</span>
+                      <span class="mg-long-line line-amber"></span>
+                    </div>
+                    <div class="mg-msg">
+                      <span class="mg-subject">feat(repo): 新增仓库身份与 .gitignore 配置中心</span>
+                    </div>
+                    <span class="mg-hash font-mono">29ff331</span>
+                  </div>
+
+                  <div class="mg-row mg-row-dim">
+                    <div class="mg-lanes">
+                      <span class="mg-line line-blue"></span>
+                      <span class="mg-long-line line-amber"></span>
+                    </div>
+                    <div class="mg-msg">
+                      <span class="mg-subject mg-ellipsis">··· 中间 34 条提交（折叠态自动释放列槽，收窄图谱）···</span>
+                    </div>
+                    <span class="mg-hash font-mono">···</span>
+                  </div>
+
+                  <div class="mg-row">
+                    <div class="mg-lanes">
+                      <span class="mg-node node-blue"></span>
+                      <span class="mg-fold-arrow arrow-up" title="点击跳回子提交 ae734b3">↑</span>
+                      <span class="mg-long-line line-amber"></span>
+                    </div>
+                    <div class="mg-msg">
+                      <span class="mg-pill pill-remote">origin/main</span>
+                      <span class="mg-subject">feat(backend): 新增局部暂存与按行丢弃支持</span>
+                    </div>
+                    <span class="mg-hash font-mono">b23998a</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="chip-row">
+                <span class="chip">分支 / 提交者 / 日期 / 路径下推筛选</span>
+                <span class="chip font-mono">--grep / -S / -G</span>
+                <span class="chip">单文件 --follow 历史</span>
+                <span class="chip">GPG / SSH 签名校验</span>
+              </div>
+            </article>
+
+            <!-- Bento 2: Enhanced Diff & Partial Staging (span 5) -->
+            <article class="bento-card bento-span-5 reveal">
+              <div class="bento-top">
+                <span class="bento-tag font-mono">ENHANCED DIFF</span>
+                <span class="bento-badge font-mono">Split / Inline</span>
+              </div>
+              <h3>词级 Diff、语法高亮与逐行局部暂存</h3>
+              <p>
+                支持行内 / 并排切换、词级差异高亮、忽略空白（<code class="inline-code">-w</code>）与图片二进制对比。可直接在 Diff 中按 Hunk 或单行/多行暂存、取消暂存与丢弃。
+              </p>
+
+              <div class="mini-diff font-mono" aria-label="Diff 界面示意">
+                <div class="mini-diff-hunk">
+                  <span>@@ -597,5 +597,6 @@ fn resolve_branch_ref</span>
+                  <span class="mini-diff-action">+ 暂存此块</span>
+                </div>
+                <div class="mini-diff-line is-del">
+                  <span class="ln">600</span>
+                  <code>-  cmd.arg("<mark class="word-del">--topo-order</mark>");</code>
+                </div>
+                <div class="mini-diff-line is-add">
+                  <span class="ln">600</span>
+                  <code>+  cmd.arg("<mark class="word-add">--date-order</mark>");</code>
+                </div>
+                <div class="mini-diff-line is-add">
+                  <span class="ln">601</span>
+                  <code>+  // 保持拓扑同时按提交时间倒序</code>
+                </div>
+              </div>
+
+              <div class="chip-row">
+                <span class="chip">Ctrl / Shift 批量文件操作</span>
+                <span class="chip">Amend 修正提交</span>
+                <span class="chip">右键加 .gitignore</span>
+              </div>
+            </article>
+
+            <!-- Bento 3: 3-Way Conflict & Time Machine (span 4) -->
+            <article class="bento-card bento-span-4 reveal">
+              <div class="bento-top">
+                <span class="bento-tag font-mono">REWRITE &amp; MERGE</span>
+              </div>
+              <h3>三方冲突解决与 Reflog 后悔药</h3>
+              <p>
+                独立三栏合并弹窗（我方 / 结果 / 对方）逐块取舍；内置可视化交互式变基、Reflog 指针恢复与一键 Undo Commit（软重置保留暂存区）。
+              </p>
+
+              <div class="rebase-strip font-mono">
+                <span class="rb-pill rb-pick">pick</span>
+                <span class="rb-pill rb-reword">reword</span>
+                <span class="rb-pill rb-squash">squash</span>
+                <span class="rb-pill rb-fixup">fixup</span>
+                <span class="rb-pill rb-drop">drop</span>
+              </div>
+            </article>
+
+            <!-- Bento 4: Worktrees (span 4) -->
+            <article class="bento-card bento-span-4 reveal">
+              <div class="bento-top">
+                <span class="bento-tag font-mono">GIT WORKTREE</span>
+              </div>
+              <h3>一等公民级工作树管理</h3>
+              <p>
+                侧栏直接展示全部 <code class="inline-code">git worktree</code>，一键秒切。支持新建、锁定、清理失效项与移除前脏工作区检测；三路径监听让 linked worktree 同样实时自动刷新。
+              </p>
+
+              <div class="wt-list font-mono">
+                <div class="wt-row is-current">
+                  <span class="wt-bar"></span>
+                  <span class="wt-name">fumi-git</span>
+                  <span class="wt-branch">main</span>
+                </div>
+                <div class="wt-row">
+                  <span class="wt-bar"></span>
+                  <span class="wt-name">fumi-git-feat-graph</span>
+                  <span class="wt-branch">feat/graph</span>
+                </div>
+                <div class="wt-row">
+                  <span class="wt-bar"></span>
+                  <span class="wt-name">fumi-git-hotfix</span>
+                  <span class="wt-lock">已锁定</span>
+                </div>
+              </div>
+            </article>
+
+            <!-- Bento 5: Workbench Efficiency (span 4) -->
+            <article class="bento-card bento-span-4 reveal">
+              <div class="bento-top">
+                <span class="bento-tag font-mono">WORKBENCH</span>
+                <span class="kbd font-mono">Ctrl + K</span>
+              </div>
+              <h3>多仓库标签页与系统深度集成</h3>
+              <p>
+                同时打开多个仓库，各自保留滚动位置、筛选与提交草稿。支持快速命令面板、一键用 VS Code / Cursor / 终端打开，以及无需管理员权限的 Windows 资源管理器右键集成。
+              </p>
+
+              <div class="palette-preview font-mono">
+                <span class="palette-cursor">&gt;</span>
+                <span>切换分支 / 打开 VS Code / Reflog...</span>
+              </div>
+            </article>
+
+            <!-- Bento 6: Optional AI Banner (span 12) -->
+            <article class="bento-card bento-span-12 bento-ai reveal">
+              <div class="bento-ai-copy">
+                <div class="bento-top">
+                  <span class="bento-tag font-mono">OPTIONAL AI · DEFAULT OFF</span>
+                  <span class="bento-badge">只读建议 · 密钥进系统凭据库</span>
+                </div>
+                <h3>克制、可控的可选 AI 辅助</h3>
+                <p>
+                  AI 功能默认完全关闭，绝不打扰纯粹的 Git 工作流。当你需要时，可接入 Anthropic Messages API 或任意 OpenAI 兼容端点（如 DeepSeek、本地 Ollama）：流式生成符合仓库风格的提交信息（生成前自动快照原草稿、支持一键撤销），或在冲突弹窗里为每个冲突区给出取舍建议与理由——但
+                  <strong>始终先落内存、人工点「应用」才写盘，永不自动执行 git add / commit / --continue</strong>。
+                </p>
+              </div>
+              <div class="bento-ai-specs font-mono">
+                <div class="spec-line">
+                  <span class="spec-k">DEFAULT STATE</span>
+                  <span class="spec-v">Disabled (0 network calls)</span>
+                </div>
+                <div class="spec-line">
+                  <span class="spec-k">PROVIDERS</span>
+                  <span class="spec-v">Anthropic · OpenAI · Ollama</span>
+                </div>
+                <div class="spec-line">
+                  <span class="spec-k">API KEY STORAGE</span>
+                  <span class="spec-v">OS Keychain / Credential Mgr</span>
+                </div>
+                <div class="spec-line">
+                  <span class="spec-k">WRITE BOUNDARY</span>
+                  <span class="spec-v">Read-only · Never locks git</span>
+                </div>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Architecture & Keyboard Shortcuts -->
+      <section class="section" id="architecture">
+        <div class="container">
+          <div class="section-head reveal">
+            <span class="section-kicker font-mono">03 / ARCHITECTURE &amp; SPEED</span>
+            <h2 class="section-title">清晰克制的单通道架构</h2>
+            <p class="section-desc">
+              前端只经单一类型化 IPC 出口通信，Rust 后端经统一写锁与真实 <code class="inline-code">git</code> 子进程交互——没有隐藏魔法，轻量启动、易于审计与贡献。
+            </p>
+          </div>
+
+          <div class="arch-pipeline reveal">
+            <div class="arch-node">
+              <span class="arch-layer font-mono">FRONTEND · REACT 19</span>
+              <h4>图谱与工作台视图</h4>
+              <p>Canvas 分支布局算法、Zustand 仓库状态源、纯函数 Diff / Merge3 引擎。</p>
+              <code class="arch-path font-mono">src/graph/ · src/stores/</code>
+            </div>
+
+            <div class="arch-arrow" aria-hidden="true">
+              <span class="arch-arrow-label font-mono">invoke</span>
+              <svg viewBox="0 0 40 16" width="40" height="16" fill="none">
+                <path d="M2 8h34m0 0-5-5m5 5-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </div>
+
+            <div class="arch-node">
+              <span class="arch-layer font-mono">IPC BOUNDARY</span>
+              <h4>单点类型契约层</h4>
+              <p>统一包装所有命令与错误结构，组件禁止裸调用，前后端结构严格对齐。</p>
+              <code class="arch-path font-mono">src/lib/ipc.ts · types.ts</code>
+            </div>
+
+            <div class="arch-arrow" aria-hidden="true">
+              <span class="arch-arrow-label font-mono">write_lock</span>
+              <svg viewBox="0 0 40 16" width="40" height="16" fill="none">
+                <path d="M2 8h34m0 0-5-5m5 5-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </div>
+
+            <div class="arch-node is-accent">
+              <span class="arch-layer font-mono">BACKEND · RUST + TAURI 2</span>
+              <h4>真实 Git 进程引擎</h4>
+              <p>唯一 Git 入口，spawn 本机 git + porcelain 解析，叠加三路径文件监听与系统凭据库。</p>
+              <code class="arch-path font-mono">src-tauri/src/git.rs</code>
+            </div>
+          </div>
+
+          <!-- Shortcuts Strip -->
+          <div class="shortcuts-strip reveal">
+            <div class="shortcuts-title">
+              <span class="font-mono">KEYBOARD FIRST</span>
+              <strong>高频操作，指尖直达</strong>
+            </div>
+            <div class="shortcuts-list">
+              <div class="shortcut-item">
+                <kbd class="kbd font-mono">Ctrl + K</kbd>
+                <span>快速命令面板</span>
+              </div>
+              <div class="shortcut-item">
+                <kbd class="kbd font-mono">Ctrl + `</kbd>
+                <span>Git 命令日志抽屉</span>
+              </div>
+              <div class="shortcut-item">
+                <kbd class="kbd font-mono">Ctrl + Enter</kbd>
+                <span>提交已暂存改动</span>
+              </div>
+              <div class="shortcut-item">
+                <kbd class="kbd font-mono">Ctrl + = / - / 0</kbd>
+                <span>界面缩放与还原</span>
+              </div>
+              <div class="shortcut-item">
+                <kbd class="kbd font-mono">Esc</kbd>
+                <span>关闭浮层 / 面板</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Download Section -->
+      <section class="section section-alt" id="download">
+        <div class="container">
+          <div class="download-box reveal">
+            <div class="download-head">
+              <div>
+                <span class="section-kicker font-mono">04 / GET FUMIGIT</span>
+                <h2 class="section-title">开源免费，下载即用</h2>
+                <p class="section-desc">
+                  基于 Apache-2.0 协议开源发布，内置签名校验自动更新。首发深度适配 Windows，同时提供 macOS 与 Linux 构建目标。
+                </p>
+              </div>
+              <div class="release-meta font-mono" id="release-meta">
+                <span>最新版本：<strong id="release-version">v0.1.0</strong></span>
+                <a
+                  href="https://github.com/kfumi/fumi-git/releases"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="meta-link"
+                >
+                  查看全部 Releases ↗
+                </a>
+              </div>
+            </div>
+
+            <div class="platform-grid">
+              <article class="platform-card" data-os="windows">
+                <div class="platform-top">
+                  <div class="platform-name">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+                      <path d="M3 5.55 10.35 4.5v7.05H3V5.55zm8.25-1.18L21 3v8.55h-9.75V4.37zM3 12.45h7.35v7.05L3 18.45v-6zm8.25 0H21V21l-9.75-1.37v-7.18z" />
+                    </svg>
+                    <h3>Windows</h3>
+                  </div>
+                  <span class="platform-tag">首发主推</span>
+                </div>
+                <p class="platform-desc">Windows 10 / 11 (x64)。NSIS 安装包自带资源管理器右键「用 FumiGit 打开」集成，无需管理员权限。</p>
+                <a
+                  href="https://github.com/kfumi/fumi-git/releases/latest"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn btn-primary platform-btn"
+                  id="dl-windows"
+                >
+                  下载 Windows 安装包 (x64)
+                </a>
+              </article>
+
+              <article class="platform-card" data-os="macos">
+                <div class="platform-top">
+                  <div class="platform-name">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+                      <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.05.62-2.71 1.4-.58.68-1.1 1.79-.96 2.84 1.04.08 2.07-.52 2.71-1.3z" />
+                    </svg>
+                    <h3>macOS</h3>
+                  </div>
+                  <span class="platform-tag">Apple Silicon / Intel</span>
+                </div>
+                <p class="platform-desc">支持 aarch64 与 x86_64 架构，提供 <code class="inline-code">.dmg</code> 安装镜像与签名自动更新包，密钥走 macOS 钥匙串。</p>
+                <a
+                  href="https://github.com/kfumi/fumi-git/releases/latest"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn btn-outline platform-btn"
+                  id="dl-macos"
+                >
+                  获取 macOS 构建 (.dmg)
+                </a>
+              </article>
+
+              <article class="platform-card" data-os="linux">
+                <div class="platform-top">
+                  <div class="platform-name">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="4 17 10 11 4 5"></polyline>
+                      <line x1="12" y1="19" x2="20" y2="19"></line>
+                    </svg>
+                    <h3>Linux</h3>
+                  </div>
+                  <span class="platform-tag">AppImage / .deb</span>
+                </div>
+                <p class="platform-desc">支持 x64 桌面环境，提供 <code class="inline-code">.AppImage</code> 与 <code class="inline-code">.deb</code>，凭据走 Secret Service。</p>
+                <a
+                  href="https://github.com/kfumi/fumi-git/releases/latest"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn btn-outline platform-btn"
+                  id="dl-linux"
+                >
+                  获取 Linux 构建
+                </a>
+              </article>
+            </div>
+
+            <!-- Build from Source Strip -->
+            <div class="source-strip">
+              <div class="source-label">
+                <strong>从源码本地运行</strong>
+                <span>需要 Node.js 22+、pnpm 10、Rust 工具链与本机 git</span>
+              </div>
+              <div class="source-cmd font-mono">
+                <code>git clone https://github.com/kfumi/fumi-git.git &amp;&amp; cd fumi-git &amp;&amp; pnpm install &amp;&amp; pnpm tauri dev</code>
+                <button
+                  type="button"
+                  class="btn btn-ghost copy-cmd-btn"
+                  data-copy="git clone https://github.com/kfumi/fumi-git.git && cd fumi-git && pnpm install && pnpm tauri dev"
+                >
+                  <span class="copy-state">复制命令</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div class="footer-brand">
+          <img src="./assets/app-icon.png" alt="" width="24" height="24" class="brand-icon" />
+          <div>
+            <strong>FumiGit</strong>
+            <p>Fumi = 文 · 让每一条提交历史都清晰可触。</p>
+          </div>
+        </div>
+
+        <div class="footer-links">
+          <a href="https://github.com/kfumi/fumi-git" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="https://gitee.com/kfumi/fumi-git" target="_blank" rel="noopener noreferrer">Gitee 镜像</a>
+          <a href="https://github.com/kfumi/fumi-git/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+          <a href="https://github.com/kfumi/fumi-git/issues" target="_blank" rel="noopener noreferrer">问题反馈</a>
+          <a href="https://github.com/kfumi/fumi-git/blob/main/docs/design/ui-spec.md" target="_blank" rel="noopener noreferrer">设计规范</a>
+        </div>
+
+        <div class="footer-meta font-mono">
+          <span>Apache-2.0 License</span>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Lightbox Modal for Full-Resolution Screenshots -->
+    <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="高清界面预览">
+      <div class="lightbox-backdrop" data-close-lightbox></div>
+      <div class="lightbox-dialog">
+        <div class="lightbox-bar">
+          <span class="font-mono" id="lightbox-title">FumiGit 高清界面预览</span>
+          <button type="button" class="icon-action" data-close-lightbox aria-label="关闭预览">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+        <img id="lightbox-img" src="./assets/screen-dark.png" alt="FumiGit 界面大图" />
+      </div>
+    </div>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>
