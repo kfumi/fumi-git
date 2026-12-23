@@ -2330,6 +2330,11 @@ export const useRepo = create<RepoState>((set, get) => ({
   hydrate: async () => {
     const cfg = await ipc.getConfig();
     set({ config: cfg });
+    // 若从命令行或 Windows 资源管理器右键「用 FumiGit 打开」启动，自动打开目标仓库
+    const launchPath = await ipc.takeInitialRepoPath().catch(() => null);
+    if (launchPath) {
+      await get().openRepo(launchPath);
+    }
   },
 
   openRepo: async (path) => {

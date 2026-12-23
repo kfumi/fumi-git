@@ -369,3 +369,9 @@ export interface RepoHooksInfo {
   dir_exists: boolean;
   hooks: HookEntry[];
 }
+
+/** Windows 资源管理器右键「用 FumiGit 打开」集成状态 */
+export interface ShellIntegrationStatus {
+  supported: boolean;
+  installed: boolean;
+}

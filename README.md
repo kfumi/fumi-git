@@ -105,7 +105,8 @@ FumiGit 的两条硬约束：
 - **多仓库标签页**：同时打开多个仓库，切换时保留各自的滚动位置、筛选条件与提交草稿；支持克隆远程仓库与初始化本地仓库
 - **快速命令面板（`Ctrl+K`）**：一键切换仓库、检出分支、触发 Git 操作、外部打开或切换主题
 - **Git 命令日志抽屉（`Ctrl+\``）**：透明展示每次执行的真实 `git` 命令、耗时、退出码与 stderr，支持过滤失败项与复制命令
-- **外部程序打开**：一键用 VS Code / Cursor / File Explorer / Terminal / Git Bash 打开当前仓库、工作树或定位指定文件
+- **外部程序打开与系统集成**：一键用 VS Code / Cursor / File Explorer / Terminal / Git Bash 打开当前仓库、工作树或定位指定文件；支持 Windows 资源管理器右键「用 FumiGit 打开」（安装钩子 + 设置内即时开关，无需管理员权限）与命令行传参直达仓库
+- **自动更新与多平台发布**：内置 `tauri-plugin-updater` 签名校验自动更新（设置 → 关于 → 检查更新），配置 GitHub Actions 多平台打包（Windows / macOS / Linux）
 - **仓库配置中心**：在设置内直接配置当前仓库的提交身份（`user.name` / `user.email`）、编辑 `.gitignore` 与预览已启用的 Git Hooks
 
 ### AI 辅助（默认关闭，可选接入）
@@ -154,6 +155,7 @@ Rust 后端（src-tauri/src/）
   secrets.rs          API 密钥 → 系统凭据库
   watcher.rs          gitdir / common_dir / root 三路径监听 → repo-changed 事件
   open_target.rs      外部编辑器 / 终端 / 文件管理器打开
+  shell_integration.rs Windows 资源管理器右键集成与启动路径参数解析
   config.rs           应用配置与最近仓库持久化
 ```
 
@@ -203,6 +205,7 @@ scripts/gen-perf-repo.sh <目标目录> [提交数]
 
 - [领域模型](CONTEXT.md) —— 核心术语、架构边界与不变量
 - [UI 设计规范](docs/design/ui-spec.md) —— 三栏工作台布局、主题令牌、图谱配色与交互基元
+- [发布与签名指南](docs/release.md) —— 多平台 GitHub Actions 打包、更新签名密钥配置与 Windows 右键集成
 - [Agent 开发指南](AGENTS.md) —— 常用命令、架构边界与协作约定
 - UI 原型全量归档（含落选变体）：分支 `prototype/ui-variants`
 
@@ -216,8 +219,6 @@ v0.1 已打通日常开发全链路：多仓库标签页 → 提交图谱与多�
 
 - 大仓库虚拟滚动与图谱渲染性能持续收敛
 - Submodule 与 Git LFS 状态展示
-- 安装包分发与自动更新
-- macOS / Linux 打包与适配
 
 ---
 

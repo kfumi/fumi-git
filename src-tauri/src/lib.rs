@@ -4,19 +4,28 @@ mod config;
 mod git;
 mod open_target;
 mod secrets;
+mod shell_integration;
 mod watcher;
 
 use tauri::{Emitter, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_process::init());
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    builder
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
             let config_path = dir.join("config.json");
             let cfg = config::load(&config_path);
+            let initial_repo_path = shell_integration::extract_launch_repo_path(std::env::args())
+                .map(|p| p.to_string_lossy().to_string());
             let log_handle = app.handle().clone();
             git::set_command_log_emitter(move |entry| {
                 let _ = log_handle.emit("git-command-log", entry);
@@ -28,6 +37,7 @@ pub fn run() {
                 repo_watcher: std::sync::Mutex::new(None),
                 write_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
                 ai_cancels: std::sync::Mutex::new(std::collections::HashMap::new()),
+                initial_repo_path: std::sync::Mutex::new(initial_repo_path),
             });
             Ok(())
         })
@@ -139,6 +149,9 @@ pub fn run() {
             commands::write_gitignore,
             commands::list_repo_hooks,
             commands::read_hook_preview,
+            commands::take_initial_repo_path,
+            commands::get_shell_integration_status,
+            commands::set_shell_integration,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

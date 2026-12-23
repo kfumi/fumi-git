@@ -8,6 +8,7 @@ import {
   Columns2,
   Copy,
   Cpu,
+  Download,
   FileCode2,
   FolderGit2,
   FolderOpen,
@@ -43,6 +44,8 @@ import {
 } from "../appearance";
 import { aiErrorText, useAi } from "../stores/ai";
 import { useRepo } from "../stores/repo";
+import { useUpdater } from "../stores/updater";
+import { computeProgress, formatBytes } from "../lib/updater";
 import { asGitError, ipc } from "../lib/ipc";
 import { normalizeOpenTarget, OPEN_TARGET_OPTIONS } from "../lib/openTargets";
 import type {
@@ -54,6 +57,7 @@ import type {
   OpenTarget,
   RepoHooksInfo,
   RepoIdentityConfig,
+  ShellIntegrationStatus,
   ThemeMode,
 } from "../lib/types";
 import logo from "../assets/logo.png";
@@ -286,7 +290,42 @@ function GeneralTab({ onOpenRepoTab }: { onOpenRepoTab: () => void }) {
   const setDiffIgnoreWhitespace = useRepo((s) => s.setDiffIgnoreWhitespace);
   const identity = useRepo((s) => s.identity);
   const meta = useRepo((s) => s.meta);
+  const pushToast = useRepo((s) => s.pushToast);
   const current = normalizeOpenTarget(configured);
+  const [shellStatus, setShellStatus] = useState<ShellIntegrationStatus | null>(null);
+  const [shellBusy, setShellBusy] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    void ipc
+      .getShellIntegrationStatus()
+      .then((s) => {
+        if (alive) setShellStatus(s);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const toggleShellIntegration = async (next: boolean) => {
+    if (shellBusy) return;
+    setShellBusy(true);
+    try {
+      const updated = await ipc.setShellIntegration(next);
+      setShellStatus(updated);
+      pushToast(
+        "ok",
+        updated.installed
+          ? "已添加资源管理器右键「用 FumiGit 打开」"
+          : "已移除资源管理器右键菜单",
+      );
+    } catch (e) {
+      pushToast("err", (await asGitError(e)).message);
+    } finally {
+      setShellBusy(false);
+    }
+  };
 
   return (
     <div>
@@ -373,6 +412,22 @@ function GeneralTab({ onOpenRepoTab }: { onOpenRepoTab: () => void }) {
           点击顶部工具栏打开按钮时直接启动该程序，也可通过旁边的下拉菜单临时切换。
         </p>
       </div>
+
+      {/* Windows 资源管理器右键集成（HKCU，无需管理员权限） */}
+      {shellStatus?.supported && (
+        <GroupCard title="系统集成">
+          <SettingRow
+            label="资源管理器右键「用 FumiGit 打开」"
+            hint="在文件夹及目录空白处右键菜单中注册快捷入口（仅当前用户，无需管理员权限）"
+          >
+            <Toggle
+              checked={shellStatus.installed}
+              onChange={(next) => void toggleShellIntegration(next)}
+              ariaLabel="资源管理器右键用 FumiGit 打开"
+            />
+          </SettingRow>
+        </GroupCard>
+      )}
 
       {/* 当前仓库 Git 提交身份（只读核对） */}
       {meta && (
@@ -1352,9 +1407,26 @@ const SHORTCUTS: Array<{ keys: string[]; label: string }> = [
 
 function AboutTab() {
   const [copied, setCopied] = useState(false);
+  const currentVersion = useUpdater((s) => s.currentVersion);
+  const status = useUpdater((s) => s.status);
+  const availableVersion = useUpdater((s) => s.availableVersion);
+  const releaseNotes = useUpdater((s) => s.releaseNotes);
+  const downloadedBytes = useUpdater((s) => s.downloadedBytes);
+  const totalBytes = useUpdater((s) => s.totalBytes);
+  const error = useUpdater((s) => s.error);
+  const hydrateVersion = useUpdater((s) => s.hydrateVersion);
+  const checkForUpdates = useUpdater((s) => s.checkForUpdates);
+  const downloadAndInstall = useUpdater((s) => s.downloadAndInstall);
+  const relaunchApp = useUpdater((s) => s.relaunchApp);
+
+  useEffect(() => {
+    void hydrateVersion();
+  }, [hydrateVersion]);
+
+  const progress = computeProgress(downloadedBytes, totalBytes);
 
   const copyDiagnostics = () => {
-    const info = `FumiGit v${APP_VERSION}\nIdentifier: com.fumigit.app\nRuntime: Tauri 2 · Rust · React 19`;
+    const info = `FumiGit v${currentVersion || APP_VERSION}\nIdentifier: com.fumigit.app\nRuntime: Tauri 2 · Rust · React 19`;
     void navigator.clipboard?.writeText(info).then(() => {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
@@ -1364,7 +1436,7 @@ function AboutTab() {
   return (
     <div>
       {/* 品牌名片卡 */}
-      <div className="mb-6 flex items-center gap-4 rounded-2xl border border-brd-soft bg-panel2/45 p-5">
+      <div className="mb-5 flex items-center gap-4 rounded-2xl border border-brd-soft bg-panel2/45 p-5">
         <img
           src={logo}
           alt=""
@@ -1376,7 +1448,7 @@ function AboutTab() {
               FumiGit
             </h4>
             <span className="rounded-full border border-brd bg-bg/80 px-2 py-0.5 font-mono text-[0.625rem] font-medium text-dim">
-              v{APP_VERSION}
+              v{currentVersion || APP_VERSION}
             </span>
           </div>
           <p className="mt-1.5 text-xs text-dim">
@@ -1393,6 +1465,96 @@ function AboutTab() {
           {copied ? "已复制" : "复制信息"}
         </button>
       </div>
+
+      {/* 软件自动更新 */}
+      <GroupCard title="软件更新">
+        <div className="px-4 py-3">
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-xs font-medium text-ink">
+                <span>
+                  {status === "checking" && "正在检查新版本…"}
+                  {status === "up-to-date" && "已是最新版本"}
+                  {status === "available" && `发现新版本 v${availableVersion}`}
+                  {status === "downloading" &&
+                    `正在下载更新${progress !== null ? `（${progress}%）` : "…"}`}
+                  {status === "ready" && "更新已下载完成，重启应用生效"}
+                  {(status === "idle" || status === "error") && "检查 GitHub Releases 更新"}
+                </span>
+              </div>
+              <div className="mt-0.5 text-[0.6875rem] text-faint">
+                {status === "downloading"
+                  ? totalBytes
+                    ? `${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}`
+                    : `已下载 ${formatBytes(downloadedBytes)}`
+                  : "基于 Tauri Updater 签名校验，安全增量升级"}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              {status === "available" && (
+                <button
+                  type="button"
+                  onClick={() => void downloadAndInstall()}
+                  className="btn-primary h-7 px-3 text-[0.6875rem]"
+                >
+                  <Download size={12} aria-hidden />
+                  下载并安装
+                </button>
+              )}
+              {status === "ready" && (
+                <button
+                  type="button"
+                  onClick={() => void relaunchApp()}
+                  className="btn-primary h-7 px-3 text-[0.6875rem]"
+                >
+                  <RotateCcw size={12} aria-hidden />
+                  立即重启
+                </button>
+              )}
+              {(status === "idle" ||
+                status === "up-to-date" ||
+                status === "error" ||
+                status === "checking") && (
+                <button
+                  type="button"
+                  disabled={status === "checking"}
+                  onClick={() => void checkForUpdates()}
+                  className="btn-ghost h-7 border border-brd bg-bg/70 px-3 text-[0.6875rem] hover:bg-panel2 disabled:opacity-50"
+                >
+                  {status === "checking" ? (
+                    <LoaderCircle size={12} className="animate-spin" aria-hidden />
+                  ) : (
+                    <RefreshCw size={12} aria-hidden />
+                  )}
+                  检查更新
+                </button>
+              )}
+            </div>
+          </div>
+
+          {status === "downloading" && (
+            <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-panel3">
+              <div
+                className="h-full rounded-full bg-accent transition-all duration-150"
+                style={{ width: `${progress ?? 20}%` }}
+              />
+            </div>
+          )}
+
+          {status === "available" && releaseNotes && (
+            <div className="mt-3 max-h-28 overflow-y-auto whitespace-pre-wrap rounded-lg border border-brd-soft bg-bg/70 px-3 py-2 text-[0.6875rem] leading-relaxed text-dim select-text">
+              {releaseNotes}
+            </div>
+          )}
+
+          {status === "error" && error && (
+            <div className="mt-3 rounded-lg border border-bad/30 bg-[var(--bad-soft)] px-3 py-2 text-[0.6875rem] text-bad">
+              {error}
+            </div>
+          )}
+        </div>
+      </GroupCard>
 
       {/* 架构与特性 2x2 网格 */}
       <div className="mb-6">

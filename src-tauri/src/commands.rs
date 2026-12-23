@@ -16,6 +16,7 @@ use crate::git::{
 };
 use crate::open_target::{self, OpenTarget};
 use crate::secrets;
+use crate::shell_integration::{self, ShellIntegrationStatus};
 use crate::watcher;
 
 pub struct AppState {
@@ -28,6 +29,8 @@ pub struct AppState {
     pub write_lock: Arc<std::sync::Mutex<()>>,
     /// 进行中的 AI 生成：request_id → 取消标志。生成结束（成功 / 失败 / 取消）一律移除。
     pub ai_cancels: Mutex<HashMap<u64, Arc<AtomicBool>>>,
+    /// 启动时通过命令行 / 资源管理器右键菜单传入的目录路径（消费一次即清空）
+    pub initial_repo_path: Mutex<Option<String>>,
 }
 
 /// RAII 取消登记守卫：保证无论正常返回、错误还是 panic 都会从 `ai_cancels` 移除条目。
@@ -1303,6 +1306,21 @@ pub async fn read_hook_preview(
     name: String,
 ) -> Result<String, GitError> {
     offload(state, move |repo| git::read_hook_preview(repo, &name)).await
+}
+
+#[tauri::command]
+pub fn take_initial_repo_path(state: State<'_, AppState>) -> Option<String> {
+    state.initial_repo_path.lock().ok().and_then(|mut g| g.take())
+}
+
+#[tauri::command]
+pub fn get_shell_integration_status() -> ShellIntegrationStatus {
+    shell_integration::status()
+}
+
+#[tauri::command]
+pub fn set_shell_integration(enabled: bool) -> Result<ShellIntegrationStatus, GitError> {
+    shell_integration::set_enabled(enabled).map_err(GitError::Io)
 }
 
 #[cfg(test)]

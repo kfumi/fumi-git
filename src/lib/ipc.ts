@@ -32,6 +32,7 @@ import type {
   RepoIdentityConfig,
   RepoMeta,
   RepoStatus,
+  ShellIntegrationStatus,
   StashEntry,
   UserIdentity,
   WorktreeEntry,
@@ -329,6 +330,13 @@ export const ipc = {
   writeGitignore: (content: string) => cmd<void>("write_gitignore", { content }),
   listRepoHooks: () => cmd<RepoHooksInfo>("list_repo_hooks"),
   readHookPreview: (name: string) => cmd<string>("read_hook_preview", { name }),
+
+  // ── 桌面系统集成（启动路径 / Windows 资源管理器右键菜单） ──
+  takeInitialRepoPath: () => cmd<string | null>("take_initial_repo_path"),
+  getShellIntegrationStatus: () =>
+    cmd<ShellIntegrationStatus>("get_shell_integration_status"),
+  setShellIntegration: (enabled: boolean) =>
+    cmd<ShellIntegrationStatus>("set_shell_integration", { enabled }),
 };
 
 export function listenRepoChanged(cb: (change: RepoChange) => void): Promise<() => void> {

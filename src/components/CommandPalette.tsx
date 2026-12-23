@@ -4,6 +4,7 @@ import { Command, Search } from "lucide-react";
 import { useRepo } from "../stores/repo";
 import { useTheme } from "../theme";
 import { useAppearance } from "../appearance";
+import { useUpdater } from "../stores/updater";
 import { OPEN_TARGET_OPTIONS } from "../lib/openTargets";
 import { detachedHead } from "../lib/menus";
 
@@ -39,6 +40,7 @@ export function CommandPalette() {
   const setMainTab = useRepo((s) => s.setMainTab);
   const { setMode } = useTheme();
   const openSettings = useAppearance((s) => s.openSettings);
+  const checkForUpdates = useUpdater((s) => s.checkForUpdates);
 
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
@@ -252,6 +254,17 @@ export function CommandPalette() {
         keywords: "settings shezhi 设置 字体 缩放 AI",
         run: () => openSettings(),
       },
+      {
+        id: "ui:update",
+        group: "外观与设置",
+        label: "检查应用更新…",
+        hint: "updater",
+        keywords: "update gengxin 更新 检查版本 upgrade",
+        run: () => {
+          openSettings();
+          void checkForUpdates();
+        },
+      },
     );
 
     return out;
@@ -276,6 +289,7 @@ export function CommandPalette() {
     pickAndInitRepo,
     setMode,
     openSettings,
+    checkForUpdates,
   ]);
 
   const filtered = useMemo(() => {

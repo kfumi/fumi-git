@@ -45,7 +45,7 @@ cargo test          # 在 src-tauri/ 下：真实 git + tempfile 构造夹具仓
 - **前端 IPC 唯一出口：`src/lib/ipc.ts`**。组件禁止直接 `invoke` 裸字符串命令。新增 Tauri 命令三处同步：`commands.rs` 定义 → `src-tauri/src/lib.rs` 的 `invoke_handler` 注册 → `ipc.ts` 加类型化包装。
 - **IPC 类型契约：`src/lib/types.ts`**（与 Rust serde 结构对应；`GitError` 是 `kind/message` tagged enum，前端经 `asGitError` 规整）。`src/stores/repo.ts`（zustand）是核心仓库业务状态源；独立于单仓库的 AI 状态与命令日志抽屉分别归 `src/stores/ai.ts` 与 `src/stores/commandLog.ts`。
 - **菜单与筛选单点定义**：分支 / 远程 / 提交 / 仓库 / 工作树右键菜单由 `src/lib/menus.ts` 单点构建，图谱筛选下拉由 `src/lib/filterMenu.ts` 单点构建；组件不得自带文案或重复判定禁用条件。
-- **外部打开：`src-tauri/src/open_target.rs`**。打开外部编辑器 / 终端 / 文件管理器不占 `write_lock`、不触发仓库刷新。
+- **外部打开与系统集成：`src-tauri/src/open_target.rs` + `src-tauri/src/shell_integration.rs`**。打开外部编辑器 / 终端 / 文件管理器以及 Windows 资源管理器右键菜单（HKCU）均不占 `write_lock`、不触发仓库刷新。
 - **图谱布局：`src/graph/layoutAlgorithm.ts` + `src/graph/lane.ts`** 纯函数（ZCode 式 branch-walk + 长边折叠）；规则以 `docs/design/ui-spec.md` 为准，改行为先改规则再改代码。
 
 ## UI / 设计

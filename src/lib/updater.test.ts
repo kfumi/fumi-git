@@ -1,0 +1,29 @@
+import { describe, expect, it } from "vitest";
+import { classifyUpdaterError, computeProgress, formatBytes } from "./updater";
+
+describe("updater helpers", () => {
+  it("formats byte sizes cleanly", () => {
+    expect(formatBytes(0)).toBe("0 B");
+    expect(formatBytes(-10)).toBe("0 B");
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(1536)).toBe("1.5 KB");
+    expect(formatBytes(12 * 1024 * 1024)).toBe("12.0 MB");
+    expect(formatBytes(128 * 1024 * 1024)).toBe("128 MB");
+  });
+
+  it("computes clamped download progress", () => {
+    expect(computeProgress(0, null)).toBeNull();
+    expect(computeProgress(100, 0)).toBeNull();
+    expect(computeProgress(50, 200)).toBe(25);
+    expect(computeProgress(300, 200)).toBe(100);
+    expect(computeProgress(-5, 200)).toBe(0);
+  });
+
+  it("classifies updater errors into Chinese user-facing messages", () => {
+    expect(classifyUpdaterError("Updater pubkey is empty")).toContain("公钥");
+    expect(classifyUpdaterError("signature verification failed")).toContain("签名");
+    expect(classifyUpdaterError("HTTP 404 Not Found")).toContain("latest.json");
+    expect(classifyUpdaterError("error sending request for url")).toContain("网络");
+    expect(classifyUpdaterError("unexpected boom")).toBe("检查更新失败：unexpected boom");
+  });
+});
