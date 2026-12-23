@@ -375,3 +375,54 @@ export interface ShellIntegrationStatus {
   supported: boolean;
   installed: boolean;
 }
+
+/** 废弃分支清理候选项 */
+export interface BranchPruneCandidate {
+  name: string;
+  reason: "gone" | "merged" | "both";
+  upstream: string | null;
+  last_commit_id: string;
+  last_commit_subject: string;
+  last_author: string;
+  last_time: number;
+  unmerged: boolean;
+}
+
+/** 废弃分支清理扫描结果 */
+export interface BranchPruneList {
+  base_ref: string;
+  candidates: BranchPruneCandidate[];
+}
+
+export interface BatchDeleteFailure {
+  name: string;
+  message: string;
+}
+
+export interface BatchDeleteBranchesResult {
+  deleted: string[];
+  failed: BatchDeleteFailure[];
+}
+
+/** 单行 git blame 追溯条目 */
+export interface BlameLine {
+  line_no: number;
+  orig_line_no: number;
+  commit_id: string;
+  short_id: string;
+  author: string;
+  author_mail: string;
+  author_time: number;
+  summary: string;
+  filename: string;
+  previous_commit: string | null;
+  previous_filename: string | null;
+  uncommitted: boolean;
+  content: string;
+}
+
+export interface FileBlameResult {
+  path: string;
+  rev: string | null;
+  lines: BlameLine[];
+}

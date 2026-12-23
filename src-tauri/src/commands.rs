@@ -1323,6 +1323,34 @@ pub fn set_shell_integration(enabled: bool) -> Result<ShellIntegrationStatus, Gi
     shell_integration::set_enabled(enabled).map_err(GitError::Io)
 }
 
+#[tauri::command]
+pub async fn list_prune_candidates(
+    state: State<'_, AppState>,
+) -> Result<git::BranchPruneList, GitError> {
+    offload(state, git::list_prune_candidates).await
+}
+
+#[tauri::command]
+pub async fn delete_branches(
+    state: State<'_, AppState>,
+    names: Vec<String>,
+    force: bool,
+) -> Result<git::BatchDeleteBranchesResult, GitError> {
+    offload_write(state, move |repo| git::delete_branches(repo, &names, force)).await
+}
+
+#[tauri::command]
+pub async fn get_file_blame(
+    state: State<'_, AppState>,
+    path: String,
+    rev: Option<String>,
+) -> Result<git::FileBlameResult, GitError> {
+    offload(state, move |repo| {
+        git::get_file_blame(repo, &path, rev.as_deref())
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

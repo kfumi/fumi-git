@@ -13,6 +13,7 @@ import {
   GitBranch,
   Plus,
   Tag,
+  Trash2,
 } from "lucide-react";
 import { useRepo } from "../stores/repo";
 import { groupBranches, groupRemotes } from "../lib/refs";
@@ -72,6 +73,7 @@ export function Sidebar() {
   const detached = det !== null;
   const remoteNames = useRepo((s) => s.remotes);
   const createBranchFlow = useRepo((s) => s.createBranchFlow);
+  const openBranchPrune = useRepo((s) => s.openBranchPrune);
   const stashes = useRepo((s) => s.stashes);
   const stashView = useRepo((s) => s.stashView);
   const selectStash = useRepo((s) => s.selectStash);
@@ -251,14 +253,24 @@ export function Sidebar() {
         open={sectionOpen("branches")}
         onToggle={() => toggleSection("branches")}
         action={
-          <button
-            title="新建分支"
-            aria-label="新建分支"
-            onClick={() => createBranchFlow()}
-            className="flex h-5 w-5 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-accent-ink"
-          >
-            <Plus size={12} aria-hidden />
-          </button>
+          <div className="flex items-center gap-0.5">
+            <button
+              title="清理废弃分支…"
+              aria-label="清理废弃分支"
+              onClick={() => openBranchPrune()}
+              className="flex h-5 w-5 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-accent-ink"
+            >
+              <Trash2 size={11} aria-hidden />
+            </button>
+            <button
+              title="新建分支"
+              aria-label="新建分支"
+              onClick={() => createBranchFlow()}
+              className="flex h-5 w-5 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-accent-ink"
+            >
+              <Plus size={12} aria-hidden />
+            </button>
+          </div>
         }
       />
       {sectionOpen("branches") && (

@@ -278,6 +278,14 @@ interface RepoState {
   fileHistoryPath: string | null;
   openFileHistory: (path: string) => void;
   closeFileHistory: () => void;
+  /** 单文件逐行追溯（git blame）弹窗目标（null = 关闭） */
+  fileBlameTarget: { path: string; rev?: string | null } | null;
+  openFileBlame: (path: string, rev?: string | null) => void;
+  closeFileBlame: () => void;
+  /** 废弃分支清理弹窗 */
+  branchPruneOpen: boolean;
+  openBranchPrune: () => void;
+  closeBranchPrune: () => void;
   /** 按短哈希 / 引用直达定位到提交 */
   jumpToCommitHash: (rev: string) => Promise<void>;
   /** 交互式变基弹窗基底提交哈希（null = 关闭） */
@@ -874,6 +882,8 @@ export function emptyRepoSessionState() {
       loading: boolean;
     } | null,
     fileHistoryPath: null as string | null,
+    fileBlameTarget: null as { path: string; rev?: string | null } | null,
+    branchPruneOpen: false,
     interactiveRebaseOnto: null as string | null,
     reflogOpen: false,
     remoteDialogOpen: false,
@@ -1176,6 +1186,8 @@ export const useRepo = create<RepoState>((set, get) => ({
   diffIgnoreWhitespace: initialDiffPrefs.diffIgnoreWhitespace,
   cloneDialog: false,
   fileHistoryPath: null,
+  fileBlameTarget: null,
+  branchPruneOpen: false,
   interactiveRebaseOnto: null,
   reflogOpen: false,
   remoteDialogOpen: false,
@@ -1803,6 +1815,10 @@ export const useRepo = create<RepoState>((set, get) => ({
 
   openFileHistory: (path) => set({ fileHistoryPath: path }),
   closeFileHistory: () => set({ fileHistoryPath: null }),
+  openFileBlame: (path, rev) => set({ fileBlameTarget: { path, rev: rev ?? null } }),
+  closeFileBlame: () => set({ fileBlameTarget: null }),
+  openBranchPrune: () => set({ branchPruneOpen: true }),
+  closeBranchPrune: () => set({ branchPruneOpen: false }),
 
   jumpToCommitHash: async (rev) => {
     const q = rev.trim();

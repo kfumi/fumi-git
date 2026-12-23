@@ -152,6 +152,9 @@ pub fn run() {
             commands::take_initial_repo_path,
             commands::get_shell_integration_status,
             commands::set_shell_integration,
+            commands::list_prune_candidates,
+            commands::delete_branches,
+            commands::get_file_blame,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

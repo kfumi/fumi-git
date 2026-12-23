@@ -27,6 +27,8 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { ConflictDialog } from "./components/MergeView3";
 import { WorktreeDialog } from "./components/WorktreeDialog";
 import { CloneDialog } from "./components/CloneDialog";
+import { BranchPruneDialog } from "./components/BranchPruneDialog";
+import { FileBlameDialog } from "./components/FileBlameDialog";
 import { FileHistoryDialog } from "./components/FileHistoryDialog";
 import { InteractiveRebaseDialog } from "./components/InteractiveRebaseDialog";
 import { ReflogDialog } from "./components/ReflogDialog";
@@ -176,6 +178,8 @@ export default function App() {
       <ConflictDialog />
       <WorktreeDialog />
       <CloneDialog />
+      <BranchPruneDialog />
+      <FileBlameDialog />
       <FileHistoryDialog />
       <InteractiveRebaseDialog />
       <ReflogDialog />

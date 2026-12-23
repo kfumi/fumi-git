@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { GitCommitHorizontal } from "lucide-react";
 import {
-  computeGraph,
   graphWidth,
   laneX,
   pathCurve,
@@ -22,6 +21,7 @@ import {
   type Graph,
   type GraphArrow,
 } from "../graph/lane";
+import { useGraphLayout } from "../graph/useGraphLayout";
 import { filterCommits, useRepo } from "../stores/repo";
 import { useTheme } from "../theme";
 import { useAppearance } from "../appearance";
@@ -257,10 +257,7 @@ export function GraphList() {
 
   const rows = useMemo(() => filterCommits(commits, filter), [commits, filter]);
   const hasMoreUnloaded = !logDone && filter.trim().length === 0;
-  const graph = useMemo(
-    () => computeGraph(rows, { hasMore: hasMoreUnloaded }),
-    [rows, hasMoreUnloaded],
-  );
+  const graph = useGraphLayout(rows, { hasMore: hasMoreUnloaded });
 
   // 侧栏点击分支/标签/远程 → 将其 tip 提交滚动到列表顶部（行高恒定，直接换算 scrollTop）
   useEffect(() => {

@@ -1,24 +1,35 @@
 // 右上：提交详情（元信息 + 文件列表，点击文件 → 右下 diff tab）
 // 中栏「改动」tab：工作区（暂存/提交）
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Check,
   ChevronDown,
   ChevronRight,
   CircleCheck,
+  Folder,
+  FolderOpen,
+  FolderTree,
   GitCommitHorizontal,
+  List,
   LoaderCircle,
+  Search,
   ShieldAlert,
   ShieldCheck,
   ShieldX,
   Sparkles,
   Square,
+  X,
 } from "lucide-react";
 import { useRepo, OPERATION_LABEL } from "../stores/repo";
 import { aiErrorText, aiReady, useAi } from "../stores/ai";
 import { useAppearance } from "../appearance";
 import { ipc } from "../lib/ipc";
 import { absTime, avatarColor } from "../lib/format";
+import {
+  buildFileTree,
+  filterFileItems,
+  flattenVisibleTree,
+} from "../lib/fileTree";
 import { bindRepoMenuActions, fileExternalMenu } from "../lib/menus";
 import type { CommitSignature, FileEntry, FileStat } from "../lib/types";
 import { RefChips } from "./RefChips";
@@ -34,6 +45,24 @@ const ST_CLASS: Record<string, string> = {
 
 /** 已暂存/未暂存整块折叠的持久化键（折叠的组名集合） */
 const COLLAPSED_GROUPS_KEY = "fumigit.collapsed-work-groups";
+/** 文件变更视图模式持久化键：flat | tree */
+const FILE_VIEW_MODE_KEY = "fumigit.file-view-mode";
+
+function loadFileViewMode(): "flat" | "tree" {
+  try {
+    return localStorage.getItem(FILE_VIEW_MODE_KEY) === "tree" ? "tree" : "flat";
+  } catch {
+    return "flat";
+  }
+}
+
+function saveFileViewMode(mode: "flat" | "tree") {
+  try {
+    localStorage.setItem(FILE_VIEW_MODE_KEY, mode);
+  } catch {
+    // 持久化失败只影响下次启动的视图模式
+  }
+}
 
 function loadCollapsedGroups(): Set<string> {
   try {
@@ -71,6 +100,24 @@ export function CommitDetailPanel() {
   const openDetailFile = useRepo((s) => s.openDetailFile);
   const fileActions = bindRepoMenuActions(useRepo.getState).file;
   const [fileMenu, setFileMenu] = useState<{ x: number; y: number; file: FileStat } | null>(null);
+  const [viewMode, setViewMode] = useState<"flat" | "tree">(loadFileViewMode);
+  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set());
+  const toggleViewMode = () => {
+    const next = viewMode === "flat" ? "tree" : "flat";
+    setViewMode(next);
+    saveFileViewMode(next);
+  };
+  const toggleDir = (key: string) =>
+    setCollapsedDirs((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  const detailTreeRows = useMemo(() => {
+    if (!detail || viewMode !== "tree") return [];
+    return flattenVisibleTree(buildFileTree(detail.files), collapsedDirs);
+  }, [detail, viewMode, collapsedDirs]);
   if (!detail)
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 bg-panel text-faint">
@@ -139,32 +186,87 @@ export function CommitDetailPanel() {
         </p>
       )}
 
-      <div className="mb-1.5 flex items-center justify-between px-1 text-[0.6875rem] font-medium text-faint">
+      <div className="mb-1.5 flex items-center justify-between gap-2 px-1 text-[0.6875rem] font-medium text-faint">
         <span>变更文件</span>
-        <span className="tnum font-mono text-[0.625rem] font-normal">
-          {detail.files.length} 个 · <span className="text-ok">+{totalAdd}</span>{" "}
-          <span className="text-bad">−{totalDel}</span>
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="tnum font-mono text-[0.625rem] font-normal">
+            {detail.files.length} 个 · <span className="text-ok">+{totalAdd}</span>{" "}
+            <span className="text-bad">−{totalDel}</span>
+          </span>
+          <button
+            onClick={toggleViewMode}
+            title={viewMode === "tree" ? "切换为平铺列表" : "切换为目录树视图"}
+            aria-label={viewMode === "tree" ? "切换为平铺列表" : "切换为目录树视图"}
+            className="flex h-5 w-5 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-ink"
+          >
+            {viewMode === "tree" ? <List size={12} aria-hidden /> : <FolderTree size={12} aria-hidden />}
+          </button>
+        </div>
       </div>
       <div className="space-y-0.5">
-        {detail.files.map((f) => (
-          <FileRow
-            key={f.path + (f.old_path ?? "")}
-            file={f}
-            active={f.path === detailFile}
-            onClick={() => openDetailFile(f.path)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              setFileMenu({ x: e.clientX, y: e.clientY, file: f });
-            }}
-          />
-        ))}
+        {viewMode === "tree"
+          ? detailTreeRows.map((row) =>
+              row.kind === "dir" ? (
+                <button
+                  key={"dir:" + row.node.key}
+                  onClick={() => toggleDir(row.node.key)}
+                  style={{ paddingLeft: 8 + row.depth * 14 }}
+                  className="flex h-7 w-full items-center gap-1.5 rounded-md pr-2 text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
+                >
+                  {collapsedDirs.has(row.node.key) ? (
+                    <ChevronRight size={11} className="shrink-0 text-faint" aria-hidden />
+                  ) : (
+                    <ChevronDown size={11} className="shrink-0 text-faint" aria-hidden />
+                  )}
+                  {collapsedDirs.has(row.node.key) ? (
+                    <Folder size={12} className="shrink-0 text-faint" aria-hidden />
+                  ) : (
+                    <FolderOpen size={12} className="shrink-0 text-faint" aria-hidden />
+                  )}
+                  <span className="min-w-0 truncate font-mono text-[0.6875rem]">{row.node.name}</span>
+                  <span className="tnum shrink-0 font-mono text-[0.59375rem] text-faint">
+                    {row.node.files.length}
+                  </span>
+                </button>
+              ) : (
+                <FileRow
+                  key={row.node.file.path + (row.node.file.old_path ?? "")}
+                  file={row.node.file}
+                  displayName={row.node.name}
+                  indentPx={8 + row.depth * 14}
+                  active={row.node.file.path === detailFile}
+                  onClick={() => openDetailFile(row.node.file.path)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setFileMenu({ x: e.clientX, y: e.clientY, file: row.node.file });
+                  }}
+                />
+              ),
+            )
+          : detail.files.map((f) => (
+              <FileRow
+                key={f.path + (f.old_path ?? "")}
+                file={f}
+                active={f.path === detailFile}
+                onClick={() => openDetailFile(f.path)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setFileMenu({ x: e.clientX, y: e.clientY, file: f });
+                }}
+              />
+            ))}
       </div>
       {fileMenu && (
         <ContextMenu
           x={fileMenu.x}
           y={fileMenu.y}
-          items={fileExternalMenu(fileMenu.file.path, fileMenu.file.status !== "D", fileActions)}
+          items={fileExternalMenu(fileMenu.file.path, fileMenu.file.status !== "D", {
+            ...fileActions,
+            fileBlame:
+              fileMenu.file.status === "D"
+                ? undefined
+                : (p) => useRepo.getState().openFileBlame(p, detail.meta.id),
+          })}
           onClose={() => setFileMenu(null)}
         />
       )}
@@ -175,11 +277,15 @@ export function CommitDetailPanel() {
 export function FileRow({
   file,
   active,
+  displayName,
+  indentPx,
   onClick,
   onContextMenu,
 }: {
   file: FileStat;
   active: boolean;
+  displayName?: string;
+  indentPx?: number;
   onClick?: () => void;
   onContextMenu?: (e: React.MouseEvent) => void;
 }) {
@@ -187,6 +293,8 @@ export function FileRow({
     <div
       onClick={onClick}
       onContextMenu={onContextMenu}
+      style={indentPx !== undefined ? { paddingLeft: indentPx } : undefined}
+      title={file.old_path ? `${file.old_path} → ${file.path}` : file.path}
       className={
         "flex h-8 items-center gap-2 rounded-md px-2 text-xs transition-colors " +
         (onClick ? "cursor-pointer " : "") +
@@ -194,12 +302,12 @@ export function FileRow({
       }
     >
       <StatusBadge s={file.status} />
-      {file.old_path && (
+      {file.old_path && !displayName && (
         <span className="max-w-[30%] shrink-0 truncate font-mono text-[0.65625rem] text-faint line-through">
           {file.old_path}
         </span>
       )}
-      <span className="truncate font-mono text-[0.6875rem]">{file.path}</span>
+      <span className="truncate font-mono text-[0.6875rem]">{displayName ?? file.path}</span>
       <span className="tnum ml-auto shrink-0 font-mono text-[0.625rem]">
         {file.binary ? (
           <span className="text-faint">二进制</span>
@@ -257,6 +365,22 @@ export function ChangesPanel() {
   const [draftBeforeAi, setDraftBeforeAi] = useState<string | null>(null);
   // 已暂存/未暂存整块折叠；冲突组不折叠（操作进行中的紧迫态）
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(loadCollapsedGroups);
+  // 视图模式（平铺 / 目录树）与快速路径过滤
+  const [viewMode, setViewMode] = useState<"flat" | "tree">(loadFileViewMode);
+  const [fileFilter, setFileFilter] = useState("");
+  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set());
+  const toggleViewMode = () => {
+    const next = viewMode === "flat" ? "tree" : "flat";
+    setViewMode(next);
+    saveFileViewMode(next);
+  };
+  const toggleDir = (key: string) =>
+    setCollapsedDirs((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
   const toggleGroup = (g: "staged" | "unstaged") =>
     setCollapsedGroups((prev) => {
       const next = new Set(prev);
@@ -407,9 +531,11 @@ export function ChangesPanel() {
     }
 
     const baseFileActions = bindRepoMenuActions(useRepo.getState).file;
+    const isUntracked = file.status === "A" && group === "unstaged";
     const external = fileExternalMenu(file.path, file.status !== "D", {
       ...baseFileActions,
-      fileHistory: file.status === "A" && group === "unstaged" ? undefined : baseFileActions.fileHistory,
+      fileHistory: isUntracked ? undefined : baseFileActions.fileHistory,
+      fileBlame: isUntracked || file.status === "D" ? undefined : baseFileActions.fileBlame,
     });
 
     if (group === "staged") {
@@ -547,6 +673,104 @@ export function ChangesPanel() {
   // 生成需要素材：普通提交看暂存区；amend 在暂存区为空时以被修正的提交为素材
   const canGenerate = amend || status.staged.length > 0;
   const total = status.staged.length + status.unstaged.length + status.unmerged.length;
+  const filteredUnmerged = filterFileItems(status.unmerged, fileFilter);
+  const filteredStaged = filterFileItems(status.staged, fileFilter);
+  const filteredUnstaged = filterFileItems(status.unstaged, fileFilter);
+  const filteredTotal =
+    filteredUnmerged.length + filteredStaged.length + filteredUnstaged.length;
+  const stagedTreeRows =
+    viewMode === "tree"
+      ? flattenVisibleTree(buildFileTree(filteredStaged), collapsedDirs, 0, "staged:")
+      : [];
+  const unstagedTreeRows =
+    viewMode === "tree"
+      ? flattenVisibleTree(buildFileTree(filteredUnstaged), collapsedDirs, 0, "unstaged:")
+      : [];
+
+  const renderWorkGroupFiles = (
+    group: "staged" | "unstaged",
+    files: FileEntry[],
+    treeRows: ReturnType<typeof flattenVisibleTree<FileEntry>>,
+  ) => {
+    const isStaged = group === "staged";
+    const actionLabel = isStaged ? "取消暂存" : "暂存";
+    const dirActionLabel = isStaged ? "取消暂存目录" : "暂存目录";
+    const runSingle = (path: string) => (isStaged ? void unstage([path]) : void stage([path]));
+    const runDir = (dirFiles: FileEntry[]) => {
+      const paths = dirFiles.map((f) => f.path);
+      if (isStaged) void unstage(paths);
+      else void stage(paths);
+    };
+    const renderFile = (f: FileEntry, displayName?: string, indentPx?: number) => (
+      <WorkRow
+        key={(isStaged ? "s" : "u") + f.path}
+        file={f}
+        displayName={displayName}
+        indentPx={indentPx}
+        active={workFile === f.path && workStaged === isStaged}
+        selected={
+          !!selected && selected.group === group && selected.paths.has(rowKey(group, f.path))
+        }
+        onSelect={(e) => handleRowClick(e, f, group, files)}
+        actionLabel={actionLabel}
+        onAction={() => runSingle(f.path)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          const key = rowKey(group, f.path);
+          if (!selected || selected.group !== group || !selected.paths.has(key)) {
+            setSelected({ group, paths: new Set([key]) });
+          }
+          setAnchor(key);
+          setRowMenu({ x: e.clientX, y: e.clientY, file: f, group });
+        }}
+      />
+    );
+
+    if (viewMode !== "tree") {
+      return files.map((f) => renderFile(f));
+    }
+    return treeRows.map((row) => {
+      if (row.kind === "dir") {
+        const dirKey = `${group}:${row.node.key}`;
+        const collapsed = collapsedDirs.has(dirKey);
+        return (
+          <div
+            key={"dir:" + dirKey}
+            onClick={() => toggleDir(dirKey)}
+            style={{ paddingLeft: 8 + row.depth * 14 }}
+            className="group flex h-7 cursor-pointer items-center gap-1.5 rounded-md pr-2 text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
+          >
+            {collapsed ? (
+              <ChevronRight size={11} className="shrink-0 text-faint" aria-hidden />
+            ) : (
+              <ChevronDown size={11} className="shrink-0 text-faint" aria-hidden />
+            )}
+            {collapsed ? (
+              <Folder size={12} className="shrink-0 text-faint" aria-hidden />
+            ) : (
+              <FolderOpen size={12} className="shrink-0 text-faint" aria-hidden />
+            )}
+            <span className="min-w-0 truncate font-mono text-[0.6875rem]" title={row.node.key}>
+              {row.node.name}
+            </span>
+            <span className="tnum shrink-0 font-mono text-[0.59375rem] text-faint">
+              {row.node.files.length}
+            </span>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                runDir(row.node.files);
+              }}
+              className="invisible shrink-0 rounded px-1 py-0.5 text-[0.625rem] text-faint transition-colors group-hover:visible hover:text-accent-ink"
+            >
+              {dirActionLabel}
+            </button>
+          </div>
+        );
+      }
+      return renderFile(row.node.file, row.node.name, 8 + row.depth * 14);
+    });
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-panel">
@@ -586,17 +810,58 @@ export function ChangesPanel() {
           </button>
         </div>
       )}
-      <div className="flex shrink-0 items-center justify-between border-b border-brd-soft px-4 py-2.5">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-brd-soft px-4 py-2.5">
         <div className="flex min-w-0 items-baseline gap-2">
           <h4 className="shrink-0 text-[0.75rem] font-semibold text-ink">工作区</h4>
           <span className="truncate font-mono text-[0.625rem] text-faint">{status.branch}</span>
         </div>
-        {total > 0 && (
-          <span className="tnum shrink-0 rounded-[4px] border border-brd bg-panel2 px-1.5 py-0.5 font-mono text-[0.59375rem] text-dim">
-            {total}
-          </span>
-        )}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {total > 0 && (
+            <button
+              onClick={toggleViewMode}
+              title={viewMode === "tree" ? "切换为平铺列表" : "切换为目录树视图"}
+              aria-label={viewMode === "tree" ? "切换为平铺列表" : "切换为目录树视图"}
+              className="flex h-6 w-6 items-center justify-center rounded-md text-faint transition-colors hover:bg-hover hover:text-ink"
+            >
+              {viewMode === "tree" ? (
+                <List size={13} aria-hidden />
+              ) : (
+                <FolderTree size={13} aria-hidden />
+              )}
+            </button>
+          )}
+          {total > 0 && (
+            <span className="tnum shrink-0 rounded-[4px] border border-brd bg-panel2 px-1.5 py-0.5 font-mono text-[0.59375rem] text-dim">
+              {fileFilter.trim() ? `${filteredTotal}/${total}` : total}
+            </span>
+          )}
+        </div>
       </div>
+      {total > 0 && (
+        <div className="shrink-0 border-b border-brd-soft px-3 py-1.5">
+          <div className="flex h-7 items-center gap-1.5 rounded-md border border-brd bg-panel2/60 px-2 focus-within:border-accent/60">
+            <Search size={11} className="shrink-0 text-faint" aria-hidden />
+            <input
+              type="text"
+              value={fileFilter}
+              onChange={(e) => setFileFilter(e.target.value)}
+              placeholder="过滤改动文件路径…"
+              aria-label="过滤改动文件路径"
+              className="min-w-0 flex-1 bg-transparent text-[0.6875rem] text-ink outline-none placeholder:text-faint"
+            />
+            {fileFilter && (
+              <button
+                onClick={() => setFileFilter("")}
+                title="清空过滤"
+                aria-label="清空过滤"
+                className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-faint hover:bg-hover hover:text-ink"
+              >
+                <X size={10} aria-hidden />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {total === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 pb-16 text-faint">
           <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-ok/25 bg-ok-soft">
@@ -604,13 +869,23 @@ export function ChangesPanel() {
           </span>
           <p className="text-xs">工作区是干净的</p>
         </div>
+      ) : filteredTotal === 0 ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 pb-16 text-xs text-faint">
+          <span>没有匹配「{fileFilter.trim()}」的改动文件</span>
+          <button
+            onClick={() => setFileFilter("")}
+            className="text-[0.6875rem] text-accent-ink hover:underline"
+          >
+            清空过滤
+          </button>
+        </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-          {status.unmerged.length > 0 && (
+          {filteredUnmerged.length > 0 && (
             <>
-              <GroupLabel color="bg-bad" label="冲突" count={status.unmerged.length} />
+              <GroupLabel color="bg-bad" label="冲突" count={filteredUnmerged.length} />
               {status.unmerged.length > 1 && <ConflictAiBatchStrip />}
-              {status.unmerged.map((f) => (
+              {filteredUnmerged.map((f) => (
                 <WorkRow
                   key={"c" + f.path}
                   file={f}
@@ -626,74 +901,34 @@ export function ChangesPanel() {
               ))}
             </>
           )}
-          {status.staged.length > 0 && (
+          {filteredStaged.length > 0 && (
             <>
               <GroupLabel
                 color="bg-ok"
                 label="已暂存"
-                count={status.staged.length}
+                count={filteredStaged.length}
                 actionLabel="全部取消暂存"
-                onAction={() => void unstage(status.staged.map((f) => f.path))}
+                onAction={() => void unstage(filteredStaged.map((f) => f.path))}
                 collapsed={collapsedGroups.has("staged")}
                 onToggle={() => toggleGroup("staged")}
               />
-              {!collapsedGroups.has("staged") && status.staged.map((f) => (
-                <WorkRow
-                  key={"s" + f.path}
-                  file={f}
-                  active={workFile === f.path && workStaged}
-                  selected={!!selected && selected.group === "staged" && selected.paths.has(rowKey("staged", f.path))}
-                  onSelect={(e) => handleRowClick(e, f, "staged", status.staged)}
-                  actionLabel="取消暂存"
-                  onAction={() => void unstage([f.path])}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    const key = rowKey("staged", f.path);
-                    if (!selected || selected.group !== "staged" || !selected.paths.has(key)) {
-                      setSelected({ group: "staged", paths: new Set([key]) });
-                    }
-                    setAnchor(key);
-                    setRowMenu({ x: e.clientX, y: e.clientY, file: f, group: "staged" });
-                  }}
-                />
-              ))}
+              {!collapsedGroups.has("staged") &&
+                renderWorkGroupFiles("staged", filteredStaged, stagedTreeRows)}
             </>
           )}
-          {status.unstaged.length > 0 && (
+          {filteredUnstaged.length > 0 && (
             <>
               <GroupLabel
                 color="bg-warn"
                 label="未暂存"
-                count={status.unstaged.length}
+                count={filteredUnstaged.length}
                 actionLabel="全部暂存"
-                onAction={() => void stage(status.unstaged.map((f) => f.path))}
+                onAction={() => void stage(filteredUnstaged.map((f) => f.path))}
                 collapsed={collapsedGroups.has("unstaged")}
                 onToggle={() => toggleGroup("unstaged")}
               />
-              {!collapsedGroups.has("unstaged") && status.unstaged.map((f) => (
-                <WorkRow
-                  key={"u" + f.path}
-                  file={f}
-                  active={workFile === f.path && !workStaged}
-                  selected={
-                    !!selected &&
-                    selected.group === "unstaged" &&
-                    selected.paths.has(rowKey("unstaged", f.path))
-                  }
-                  onSelect={(e) => handleRowClick(e, f, "unstaged", status.unstaged)}
-                  actionLabel="暂存"
-                  onAction={() => void stage([f.path])}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    const key = rowKey("unstaged", f.path);
-                    if (!selected || selected.group !== "unstaged" || !selected.paths.has(key)) {
-                      setSelected({ group: "unstaged", paths: new Set([key]) });
-                    }
-                    setAnchor(key);
-                    setRowMenu({ x: e.clientX, y: e.clientY, file: f, group: "unstaged" });
-                  }}
-                />
-              ))}
+              {!collapsedGroups.has("unstaged") &&
+                renderWorkGroupFiles("unstaged", filteredUnstaged, unstagedTreeRows)}
             </>
           )}
         </div>
@@ -888,6 +1123,8 @@ function WorkRow({
   file,
   active,
   selected,
+  displayName,
+  indentPx,
   onSelect,
   actionLabel,
   onAction,
@@ -897,6 +1134,8 @@ function WorkRow({
   active: boolean;
   /** 多选选中（bg-sel）；与 active（diff 查看中）可同时成立 */
   selected?: boolean;
+  displayName?: string;
+  indentPx?: number;
   onSelect: (e: React.MouseEvent) => void;
   actionLabel: string;
   onAction: () => void;
@@ -906,6 +1145,7 @@ function WorkRow({
     <div
       onClick={onSelect}
       onContextMenu={onContextMenu}
+      style={indentPx !== undefined ? { paddingLeft: indentPx } : undefined}
       className={
         "group flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-xs transition-colors " +
         (selected || active ? "bg-accent-soft text-ink" : "hover:bg-hover")
@@ -916,7 +1156,7 @@ function WorkRow({
         className="min-w-0 truncate font-mono text-[0.6875rem] text-dim"
         title={file.old_path ? `${file.old_path} → ${file.path}` : file.path}
       >
-        {file.path}
+        {displayName ?? file.path}
       </span>
       {/* 悬停出现但始终占位（invisible→visible），避免出现/消失挤压路径文本造成行跳动；
           紧跟文件名而非推到行尾——中栏很宽时行尾按钮与文件归属难以对上 */}

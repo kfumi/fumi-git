@@ -3514,6 +3514,334 @@ pub fn remove_remote(repo: &GitRepo, name: &str) -> GitResult<()> {
     Ok(())
 }
 
+// ── 废弃分支清理（Branch Pruner） ───────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BranchPruneCandidate {
+    pub name: String,
+    /// "gone"（远程上游已删除）| "merged"（已合入基准分支）| "both"（两者皆满足）
+    pub reason: String,
+    pub upstream: Option<String>,
+    pub last_commit_id: String,
+    pub last_commit_subject: String,
+    pub last_author: String,
+    pub last_time: i64,
+    /// 未合入基准分支（删除需强制 -D）
+    pub unmerged: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BranchPruneList {
+    pub base_ref: String,
+    pub candidates: Vec<BranchPruneCandidate>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchDeleteFailure {
+    pub name: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchDeleteBranchesResult {
+    pub deleted: Vec<String>,
+    pub failed: Vec<BatchDeleteFailure>,
+}
+
+/// 扫描可清理的本地分支：
+/// 1) 远程上游已消失（`upstream:track` 含 `gone`）；
+/// 2) 已合入当前分支（分离 HEAD 时以 HEAD 为基准）。
+/// 自动排除当前分支以及任何正被 linked worktree 检出的分支。
+pub fn list_prune_candidates(repo: &GitRepo) -> GitResult<BranchPruneList> {
+    let base_ref = repo
+        .run(&["symbolic-ref", "--short", "-q", "HEAD"])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "HEAD".to_string());
+
+    // 收集所有已被任意工作树（主工作树或 linked worktree）检出的分支，避免误删
+    let checked_out: std::collections::HashSet<String> = list_worktrees(repo)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|w| w.prunable.is_none())
+        .filter_map(|w| w.branch)
+        .collect();
+
+    // 使用 plumbing 命令收集已合入 base_ref 的本地分支集合（不受用户 branch 配置影响）
+    let merged_out = repo
+        .run(&[
+            "for-each-ref",
+            &format!("--merged={base_ref}"),
+            "--format=%(refname:short)",
+            "refs/heads",
+        ])
+        .unwrap_or_default();
+    let merged_set: std::collections::HashSet<String> = merged_out
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+
+    // 注意：git for-each-ref 的十六进制转义是 %1f（不同于 git log 的 %x1f）
+    let fmt = "%(refname:short)%1f%(upstream:short)%1f%(upstream:track)%1f%(objectname:short)%1f%(committerdate:unix)%1f%(authorname)%1f%(subject)%1f%(HEAD)";
+    let out = repo.run(&["for-each-ref", &format!("--format={fmt}"), "refs/heads"])?;
+
+    let mut candidates = Vec::new();
+    for line in out.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\x1f').collect();
+        if cols.len() < 8 {
+            continue;
+        }
+        let name = cols[0].trim();
+        let upstream = cols[1].trim();
+        let track = cols[2].trim();
+        let short_id = cols[3].trim();
+        let time = cols[4].trim().parse::<i64>().unwrap_or(0);
+        let author = cols[5].trim();
+        let subject = cols[6].trim();
+        let is_head = cols[7].trim() == "*";
+
+        if name.is_empty() || is_head || name == base_ref || checked_out.contains(name) {
+            continue;
+        }
+        let is_gone = track.contains("gone");
+        let is_merged = merged_set.contains(name);
+        if !is_gone && !is_merged {
+            continue;
+        }
+        let reason = match (is_gone, is_merged) {
+            (true, true) => "both",
+            (true, false) => "gone",
+            (false, true) => "merged",
+            _ => continue,
+        };
+        candidates.push(BranchPruneCandidate {
+            name: name.to_string(),
+            reason: reason.to_string(),
+            upstream: if upstream.is_empty() {
+                None
+            } else {
+                Some(upstream.to_string())
+            },
+            last_commit_id: short_id.to_string(),
+            last_commit_subject: subject.to_string(),
+            last_author: author.to_string(),
+            last_time: time,
+            unmerged: !is_merged,
+        });
+    }
+
+    // 优先展示远程已删除（both / gone），组内按最后提交时间从旧到新排列
+    candidates.sort_by(|a, b| {
+        let rank = |r: &str| match r {
+            "both" => 0,
+            "gone" => 1,
+            _ => 2,
+        };
+        rank(&a.reason)
+            .cmp(&rank(&b.reason))
+            .then_with(|| a.last_time.cmp(&b.last_time))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    Ok(BranchPruneList {
+        base_ref,
+        candidates,
+    })
+}
+
+/// 批量删除本地分支：逐个执行，单条失败不中断其余条目，汇总成功与失败明细。
+pub fn delete_branches(
+    repo: &GitRepo,
+    names: &[String],
+    force: bool,
+) -> GitResult<BatchDeleteBranchesResult> {
+    let mut deleted = Vec::new();
+    let mut failed = Vec::new();
+    for raw in names {
+        let name = raw.trim();
+        if name.is_empty() || name.starts_with('-') {
+            failed.push(BatchDeleteFailure {
+                name: raw.clone(),
+                message: "非法分支名".into(),
+            });
+            continue;
+        }
+        let flag = if force { "-D" } else { "-d" };
+        match repo.run(&["branch", flag, name]) {
+            Ok(_) => deleted.push(name.to_string()),
+            Err(e) => failed.push(BatchDeleteFailure {
+                name: name.to_string(),
+                message: e.to_string(),
+            }),
+        }
+    }
+    Ok(BatchDeleteBranchesResult { deleted, failed })
+}
+
+// ── 逐行追溯（git blame --porcelain） ───────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BlameLine {
+    pub line_no: usize,
+    pub orig_line_no: usize,
+    pub commit_id: String,
+    pub short_id: String,
+    pub author: String,
+    pub author_mail: String,
+    pub author_time: i64,
+    pub summary: String,
+    pub filename: String,
+    pub previous_commit: Option<String>,
+    pub previous_filename: Option<String>,
+    pub uncommitted: bool,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FileBlameResult {
+    pub path: String,
+    pub rev: Option<String>,
+    pub lines: Vec<BlameLine>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct BlameCommitMeta {
+    author: String,
+    author_mail: String,
+    author_time: i64,
+    summary: String,
+    filename: String,
+    previous_commit: Option<String>,
+    previous_filename: Option<String>,
+}
+
+fn parse_blame_porcelain(raw: &str, fallback_path: &str) -> Vec<BlameLine> {
+    let mut meta_map: std::collections::HashMap<String, BlameCommitMeta> =
+        std::collections::HashMap::new();
+    let mut lines = Vec::new();
+    let mut cur_hash = String::new();
+    let mut cur_orig: usize = 0;
+    let mut cur_final: usize = 0;
+
+    for raw_line in raw.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some(content) = line.strip_prefix('\t') {
+            if cur_hash.is_empty() {
+                continue;
+            }
+            let meta = meta_map.get(&cur_hash).cloned().unwrap_or_default();
+            let uncommitted = cur_hash.bytes().all(|b| b == b'0');
+            let short_id = if uncommitted {
+                "未提交".to_string()
+            } else {
+                cur_hash.chars().take(7).collect()
+            };
+            lines.push(BlameLine {
+                line_no: cur_final,
+                orig_line_no: cur_orig,
+                commit_id: cur_hash.clone(),
+                short_id,
+                author: meta.author,
+                author_mail: meta.author_mail,
+                author_time: meta.author_time,
+                summary: meta.summary,
+                filename: if meta.filename.is_empty() {
+                    fallback_path.to_string()
+                } else {
+                    meta.filename
+                },
+                previous_commit: meta.previous_commit,
+                previous_filename: meta.previous_filename,
+                uncommitted,
+                content: content.to_string(),
+            });
+            cur_hash.clear();
+            continue;
+        }
+
+        if line.is_empty() {
+            continue;
+        }
+
+        if cur_hash.is_empty() {
+            // 块首行：<40-hex> <orig-line> <final-line> [<count>]
+            let mut parts = line.split_whitespace();
+            if let (Some(h), Some(orig), Some(fin)) = (parts.next(), parts.next(), parts.next()) {
+                if h.len() >= 40 && h.chars().all(|c| c.is_ascii_hexdigit()) {
+                    cur_hash = h.to_string();
+                    cur_orig = orig.parse().unwrap_or(0);
+                    cur_final = fin.parse().unwrap_or(0);
+                    meta_map.entry(cur_hash.clone()).or_default();
+                }
+            }
+            continue;
+        }
+
+        if let Some(meta) = meta_map.get_mut(&cur_hash) {
+            if let Some(v) = line.strip_prefix("author ") {
+                meta.author = v.to_string();
+            } else if let Some(v) = line.strip_prefix("author-mail ") {
+                meta.author_mail = v.trim_matches(|c| c == '<' || c == '>').to_string();
+            } else if let Some(v) = line.strip_prefix("author-time ") {
+                meta.author_time = v.trim().parse().unwrap_or(0);
+            } else if let Some(v) = line.strip_prefix("summary ") {
+                meta.summary = v.to_string();
+            } else if let Some(v) = line.strip_prefix("filename ") {
+                meta.filename = v.to_string();
+            } else if let Some(v) = line.strip_prefix("previous ") {
+                if let Some((ph, pf)) = v.split_once(' ') {
+                    meta.previous_commit = Some(ph.trim().to_string());
+                    meta.previous_filename = Some(pf.to_string());
+                }
+            }
+        }
+    }
+
+    lines
+}
+
+/// 读取文件在指定修订（缺省为当前工作区/HEAD）下的逐行追溯信息（`git blame --porcelain`）。
+pub fn get_file_blame(
+    repo: &GitRepo,
+    path: &str,
+    rev: Option<&str>,
+) -> GitResult<FileBlameResult> {
+    let clean_path = path.trim().replace('\\', "/");
+    if clean_path.is_empty()
+        || clean_path.starts_with('/')
+        || clean_path.split('/').any(|seg| seg == "..")
+    {
+        return Err(GitError::CommandFailed("非法文件路径".into()));
+    }
+
+    let rev_clean = rev.map(str::trim).filter(|r| !r.is_empty());
+    if let Some(r) = rev_clean {
+        if r.starts_with('-') || r.chars().any(char::is_whitespace) {
+            return Err(GitError::CommandFailed("非法修订引用".into()));
+        }
+    }
+
+    let mut args = vec!["blame", "--porcelain"];
+    if let Some(r) = rev_clean {
+        args.push(r);
+    }
+    args.push("--");
+    args.push(&clean_path);
+
+    let raw = repo.run(&args)?;
+    let lines = parse_blame_porcelain(&raw, &clean_path);
+    Ok(FileBlameResult {
+        path: clean_path,
+        rev: rev_clean.map(str::to_string),
+        lines,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7353,6 +7681,89 @@ mod tests {
         let preview = read_hook_preview(&opened, "pre-commit").unwrap();
         assert!(preview.contains("echo ok"));
         assert!(read_hook_preview(&opened, "../evil").is_err());
+    }
+
+    #[test]
+    fn prune_candidates_and_batch_delete() {
+        let t = repo();
+        let dir = t.path();
+        fs::write(dir.join("a.txt"), "v1\n").unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-m", "init"]);
+
+        // 1) 已合入的分支 feat/merged
+        git(dir, &["switch", "-c", "feat/merged"]);
+        fs::write(dir.join("m.txt"), "merged\n").unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-m", "merged work"]);
+        let main_branch = git(dir, &["branch", "--list", "main", "master"])
+            .trim()
+            .trim_start_matches("* ")
+            .to_string();
+        git(dir, &["switch", &main_branch]);
+        git(dir, &["merge", "--no-ff", "feat/merged", "-m", "merge feat/merged"]);
+
+        // 2) 未合入的分支 feat/wip（不应出现在已合入候选里）
+        git(dir, &["switch", "-c", "feat/wip"]);
+        fs::write(dir.join("wip.txt"), "wip\n").unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-m", "wip work"]);
+        git(dir, &["switch", &main_branch]);
+
+        let opened = GitRepo::open(dir).unwrap();
+        let list = list_prune_candidates(&opened).unwrap();
+        assert_eq!(list.base_ref, main_branch);
+        assert!(list
+            .candidates
+            .iter()
+            .any(|c| c.name == "feat/merged" && c.reason == "merged" && !c.unmerged));
+        assert!(!list.candidates.iter().any(|c| c.name == "feat/wip"));
+        assert!(!list.candidates.iter().any(|c| c.name == main_branch));
+
+        // 3) 批量删除：feat/merged 成功，不存在的分支记入 failed，互不影响
+        let res = delete_branches(
+            &opened,
+            &["feat/merged".into(), "no-such-branch".into()],
+            false,
+        )
+        .unwrap();
+        assert_eq!(res.deleted, vec!["feat/merged".to_string()]);
+        assert_eq!(res.failed.len(), 1);
+        assert_eq!(res.failed[0].name, "no-such-branch");
+    }
+
+    #[test]
+    fn file_blame_porcelain_and_previous_rev() {
+        let t = repo();
+        let dir = t.path();
+        fs::write(dir.join("hello.txt"), "line1\nline2\n").unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-m", "first commit"]);
+        let c1 = git(dir, &["rev-parse", "HEAD"]).trim().to_string();
+
+        fs::write(dir.join("hello.txt"), "line1\nline2 edited\nline3\n").unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-m", "second commit"]);
+        let c2 = git(dir, &["rev-parse", "HEAD"]).trim().to_string();
+
+        let opened = GitRepo::open(dir).unwrap();
+        let blame = get_file_blame(&opened, "hello.txt", None).unwrap();
+        assert_eq!(blame.lines.len(), 3);
+        assert_eq!(blame.lines[0].commit_id, c1);
+        assert_eq!(blame.lines[0].summary, "first commit");
+        assert_eq!(blame.lines[0].content, "line1");
+        assert_eq!(blame.lines[1].commit_id, c2);
+        assert_eq!(blame.lines[1].summary, "second commit");
+        assert_eq!(blame.lines[1].previous_commit.as_deref(), Some(c1.as_str()));
+        assert_eq!(blame.lines[2].content, "line3");
+
+        // 追溯父修订 c1
+        let prev = get_file_blame(&opened, "hello.txt", Some(&c1)).unwrap();
+        assert_eq!(prev.lines.len(), 2);
+        assert_eq!(prev.lines[1].content, "line2");
+
+        // 拒绝非法路径
+        assert!(get_file_blame(&opened, "../escape.txt", None).is_err());
     }
 }
 

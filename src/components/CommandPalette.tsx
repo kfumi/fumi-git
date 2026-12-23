@@ -33,6 +33,7 @@ export function CommandPalette() {
   const refresh = useRepo((s) => s.refresh);
   const stashFlow = useRepo((s) => s.stashFlow);
   const createBranchFlow = useRepo((s) => s.createBranchFlow);
+  const openBranchPrune = useRepo((s) => s.openBranchPrune);
   const createWorktreeFlow = useRepo((s) => s.createWorktreeFlow);
   const openRemoteDialog = useRepo((s) => s.openRemoteDialog);
   const openReflog = useRepo((s) => s.openReflog);
@@ -112,6 +113,14 @@ export function CommandPalette() {
           hint: "git branch",
           keywords: "branch fenzhi 新建分支",
           run: () => createBranchFlow(),
+        },
+        {
+          id: "op:prune-branches",
+          group: "Git 操作",
+          label: "清理废弃分支…",
+          hint: "gone / merged",
+          keywords: "prune clean branch qingli 清理 废弃 分支 gone merged",
+          run: () => openBranchPrune(),
         },
         {
           id: "op:worktree",

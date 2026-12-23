@@ -741,6 +741,7 @@ export interface FileExternalMenuActions {
   openWith: (path: string, target: "vscode" | "cursor") => void;
   openDefault: (path: string) => void;
   fileHistory?: (path: string) => void;
+  fileBlame?: (path: string) => void;
   filterGraphByPath?: (path: string) => void;
   copy: (text: string, label: string) => void;
 }
@@ -771,6 +772,13 @@ export function fileExternalMenu(
     items.push({
       label: "查看此文件历史",
       onSelect: () => a.fileHistory!(path),
+    });
+  }
+  if (a.fileBlame) {
+    items.push({
+      label: "逐行追溯（Blame）",
+      hint: "git blame",
+      onSelect: () => a.fileBlame!(path),
     });
   }
   if (a.filterGraphByPath) {
@@ -841,6 +849,7 @@ export interface RepoMenuStore {
   openWorktreeFileWith: (path: string, target: OpenTarget) => unknown;
   openInEditor: (path: string) => unknown;
   openFileHistory: (path: string) => void;
+  openFileBlame?: (path: string, rev?: string | null) => void;
   setMainTab: (tab: "changes" | "history") => void;
   setLogFilter: (patch: Partial<LogFilter>) => unknown;
 }
@@ -923,6 +932,7 @@ export function bindRepoMenuActions(getState: () => RepoMenuStore): {
     openWith: (p, target) => void getState().openWorktreeFileWith(p, target),
     openDefault: (p) => void getState().openInEditor(p),
     fileHistory: (p) => getState().openFileHistory(p),
+    fileBlame: (p) => getState().openFileBlame?.(p),
     filterGraphByPath: (p) => {
       getState().setMainTab("history");
       void getState().setLogFilter({ path: p });

@@ -7,13 +7,16 @@ import type {
   AiConfigView,
   AiError,
   AppConfig,
+  BatchDeleteBranchesResult,
   BinaryDiffInfo,
+  BranchPruneList,
   BranchSummary,
   CommitDetail,
   CompareResult,
   ConflictRegionInput,
   ConflictSuggestion,
   ConflictVersions,
+  FileBlameResult,
   FileHistoryEntry,
   GitCommandLogEntry,
   GitError,
@@ -337,6 +340,15 @@ export const ipc = {
     cmd<ShellIntegrationStatus>("get_shell_integration_status"),
   setShellIntegration: (enabled: boolean) =>
     cmd<ShellIntegrationStatus>("set_shell_integration", { enabled }),
+
+  // ── 废弃分支清理（Branch Pruner） ──
+  listPruneCandidates: () => cmd<BranchPruneList>("list_prune_candidates"),
+  deleteBranches: (names: string[], force: boolean) =>
+    cmd<BatchDeleteBranchesResult>("delete_branches", { names, force }),
+
+  // ── 逐行追溯（git blame） ──
+  getFileBlame: (path: string, rev?: string | null) =>
+    cmd<FileBlameResult>("get_file_blame", { path, rev: rev ?? null }),
 };
 
 export function listenRepoChanged(cb: (change: RepoChange) => void): Promise<() => void> {
