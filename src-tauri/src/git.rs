@@ -3527,6 +3527,10 @@ mod tests {
             .current_dir(dir)
             .args(args)
             .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_AUTHOR_NAME", "Fumi Test")
+            .env("GIT_AUTHOR_EMAIL", "test@fumigit.dev")
+            .env("GIT_COMMITTER_NAME", "Fumi Test")
+            .env("GIT_COMMITTER_EMAIL", "test@fumigit.dev")
             .output()
             .expect("git 命令执行失败");
         assert!(
@@ -3535,6 +3539,19 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// 归一化路径比较：规避 Windows CI 下 8.3 短路径（RUNNER~1）与 git 长路径（runneradmin）不一致；
+    /// 对尚未落盘的目标路径（如 MERGE_HEAD），递归对其存在的祖先目录做 canonicalize。
+    fn canon(p: impl AsRef<Path>) -> PathBuf {
+        let path = p.as_ref();
+        if let Ok(c) = fs::canonicalize(path) {
+            return c;
+        }
+        if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+            return canon(parent).join(name);
+        }
+        path.to_path_buf()
     }
 
     fn repo() -> TempDir {
@@ -3579,7 +3596,7 @@ mod tests {
         let sub = t.path().join("sub");
         fs::create_dir_all(&sub).unwrap();
         let r = GitRepo::open(&sub).unwrap();
-        assert_eq!(r.root, t.path());
+        assert_eq!(canon(&r.root), canon(t.path()));
         let meta = repo_meta(&r);
         assert_eq!(meta.branch, "main");
         assert_eq!(meta.name, t.path().file_name().unwrap().to_string_lossy());
@@ -4485,7 +4502,7 @@ mod tests {
         let list = list_worktrees(&r).unwrap();
         assert_eq!(list.len(), 2, "主工作树 + 一个 linked：{list:?}");
         // 主工作树恒在首位，且标记为当前
-        assert_eq!(list[0].path.replace('\\', "/"), t.path().to_string_lossy().replace('\\', "/"));
+        assert_eq!(canon(&list[0].path), canon(t.path()));
         assert_eq!(list[0].branch.as_deref(), Some("main"));
         assert!(list[0].current);
         assert!(!list[0].detached);
@@ -4565,10 +4582,14 @@ mod tests {
         assert!(p2.join("a.txt").is_file());
         assert_eq!(git(p2.as_path(), &["rev-parse", "--abbrev-ref", "HEAD"]).trim(), "existing");
 
-        // 分支已被别处检出 → git 原文错误透传
+        // 分支已被别处检出 → git 原文错误透传（Git 2.45+ 改为 "already used by worktree"）
         let p3 = home.path().join("wt-dup");
         let err = worktree_add(&r, p3.to_str().unwrap(), "existing").unwrap_err();
-        assert!(err.to_string().contains("already checked out"), "{err}");
+        let err_s = err.to_string();
+        assert!(
+            err_s.contains("already checked out") || err_s.contains("already used by worktree"),
+            "{err_s}"
+        );
         assert!(!p3.exists());
 
         // 非法分支名 / 空路径
@@ -4649,14 +4670,17 @@ mod tests {
         let (t, home) = repo_with_worktree();
         let main = GitRepo::open(t.path()).unwrap();
         // 主仓：common_dir 就是 .git 本身（`--git-common-dir` 输出相对路径，需相对 root 解析）
-        assert_eq!(main.common_dir, t.path().join(".git"));
-        assert_eq!(main.common_dir, main.gitdir);
+        assert_eq!(canon(&main.common_dir), canon(t.path().join(".git")));
+        assert_eq!(canon(&main.common_dir), canon(&main.gitdir));
 
         let wt = home.path().join("wt-feat");
         let linked = GitRepo::open(&wt).unwrap();
-        assert_eq!(linked.common_dir, t.path().join(".git"));
-        assert_eq!(linked.gitdir, t.path().join(".git").join("worktrees").join("wt-feat"));
-        assert_ne!(linked.gitdir, linked.common_dir);
+        assert_eq!(canon(&linked.common_dir), canon(t.path().join(".git")));
+        assert_eq!(
+            canon(&linked.gitdir),
+            canon(t.path().join(".git").join("worktrees").join("wt-feat"))
+        );
+        assert_ne!(canon(&linked.gitdir), canon(&linked.common_dir));
     }
 
     #[test]
@@ -6224,8 +6248,8 @@ mod tests {
             "rebase-apply",
         ] {
             assert_eq!(
-                git_path_probe(root, name),
-                repo.gitdir.join(name),
+                canon(git_path_probe(root, name)),
+                canon(repo.gitdir.join(name)),
                 "{name}：gitdir 拼接必须等于 rev-parse --git-path"
             );
         }
@@ -6239,15 +6263,15 @@ mod tests {
 
         // 1) 仓库根
         let r = GitRepo::open(t.path()).unwrap();
-        assert_eq!(r.root, t.path());
-        assert_eq!(r.gitdir, t.path().join(".git"));
+        assert_eq!(canon(&r.root), canon(t.path()));
+        assert_eq!(canon(&r.gitdir), canon(t.path().join(".git")));
         assert_gitdir_equivalent(t.path(), &r);
 
         // 2) 子目录打开：root 归一化到仓库根，gitdir 仍是同一个
         let sub = t.path().join("sub");
         let rs = GitRepo::open(&sub).unwrap();
-        assert_eq!(rs.root, t.path());
-        assert_eq!(rs.gitdir, r.gitdir);
+        assert_eq!(canon(&rs.root), canon(t.path()));
+        assert_eq!(canon(&rs.gitdir), canon(&r.gitdir));
         assert_gitdir_equivalent(t.path(), &rs);
 
         // 3) linked worktree：`.git` 是文件，gitdir 是 per-worktree 目录
@@ -6262,11 +6286,11 @@ mod tests {
             "夹具必须是 linked worktree（.git 为文件）"
         );
         let rw = GitRepo::open(&wt).unwrap();
-        assert_eq!(rw.root, wt);
-        assert_ne!(rw.gitdir, wt.join(".git"));
+        assert_eq!(canon(&rw.root), canon(&wt));
+        assert_ne!(canon(&rw.gitdir), canon(wt.join(".git")));
         assert_eq!(
-            rw.gitdir,
-            t.path().join(".git").join("worktrees").join("linked")
+            canon(&rw.gitdir),
+            canon(t.path().join(".git").join("worktrees").join("linked"))
         );
         assert!(rw.gitdir.join("HEAD").is_file(), "per-worktree HEAD 应存在");
         assert_gitdir_equivalent(&wt, &rw);

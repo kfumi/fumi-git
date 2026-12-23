@@ -59,7 +59,7 @@ pub fn delete(provider: &str) -> Result<(), String> {
         Ok(()) => Ok(()),
         // 不存在 = 已经是目标状态
         Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(format!("删除密钥失败：{e}")),
+        Err(e) => Err(format!("访问系统凭据库删除密钥失败：{e}")),
     }
 }
 
