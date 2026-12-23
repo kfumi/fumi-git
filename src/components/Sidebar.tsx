@@ -9,16 +9,19 @@ import {
   ChevronRight,
   Cloud,
   Folder,
+  FolderGit2,
   FolderOpen,
   GitBranch,
   Plus,
+  RefreshCw,
   Tag,
   Trash2,
 } from "lucide-react";
 import { useRepo } from "../stores/repo";
 import { groupBranches, groupRemotes } from "../lib/refs";
 import { relTime } from "../lib/format";
-import type { BranchSummary, StashEntry, WorktreeEntry } from "../lib/types";
+import { OPEN_TARGET_OPTIONS } from "../lib/openTargets";
+import type { BranchSummary, StashEntry, SubmoduleEntry, WorktreeEntry } from "../lib/types";
 import {
   bindRepoMenuActions,
   branchMenu as buildBranchMenu,
@@ -95,6 +98,17 @@ export function Sidebar() {
   const worktrees = useRepo((s) => s.worktrees);
   const openWorktree = useRepo((s) => s.openWorktree);
   const createWorktreeFlow = useRepo((s) => s.createWorktreeFlow);
+  const submodules = useRepo((s) => s.submodules);
+  const openRepo = useRepo((s) => s.openRepo);
+  const updateSubmodule = useRepo((s) => s.updateSubmodule);
+  const syncSubmodules = useRepo((s) => s.syncSubmodules);
+  const openPathWith = useRepo((s) => s.openPathWith);
+  // 子模块右键菜单
+  const [submoduleMenu, setSubmoduleMenu] = useState<{
+    x: number;
+    y: number;
+    entry: SubmoduleEntry;
+  } | null>(null);
   // 分支右键菜单：{ 位置, 目标 }；菜单项由 lib/menus.ts 单点构造（ui-spec §4）
   const [branchMenu, setBranchMenu] = useState<{
     x: number;
@@ -413,6 +427,126 @@ export function Sidebar() {
           )}
           onClose={() => setWorktreeMenu(null)}
         />
+      )}
+
+      {submodules.length > 0 && (
+        <>
+          <SectionHeader
+            label="子模块"
+            count={submodules.length}
+            open={sectionOpen("submodules")}
+            onToggle={() => toggleSection("submodules")}
+            action={
+              <button
+                title="初始化并更新全部子模块（git submodule update --init --recursive）"
+                aria-label="更新全部子模块"
+                onClick={() => void updateSubmodule()}
+                className="flex h-5 w-5 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-accent-ink"
+              >
+                <RefreshCw size={11} aria-hidden />
+              </button>
+            }
+          />
+          {sectionOpen("submodules") && (
+            <>
+              {submodules.map((sub) => {
+                const statusBadge =
+                  sub.status === "uninitialized"
+                    ? { text: "未初始化", cls: "bg-panel3 text-faint" }
+                    : sub.status === "modified"
+                      ? { text: "已偏离", cls: "bg-warn-soft text-warn" }
+                      : sub.status === "conflict"
+                        ? { text: "冲突", cls: "bg-bad-soft text-bad" }
+                        : null;
+                return (
+                  <button
+                    key={sub.path}
+                    onDoubleClick={() => {
+                      if (sub.status !== "uninitialized") void openRepo(sub.abs_path);
+                    }}
+                    onContextMenu={(ev) => {
+                      ev.preventDefault();
+                      setSubmoduleMenu({ x: ev.clientX, y: ev.clientY, entry: sub });
+                    }}
+                    title={
+                      `${sub.path} (${sub.short_id})` +
+                      (sub.describe ? ` · ${sub.describe}` : "") +
+                      (sub.url ? `\n${sub.url}` : "") +
+                      (sub.status === "uninitialized"
+                        ? "\n未初始化：右键执行「初始化并更新」"
+                        : "\n双击在新标签页打开此子模块仓库")
+                    }
+                    className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs text-dim transition-colors hover:bg-hover hover:text-ink"
+                  >
+                    <FolderGit2 size={11} aria-hidden className="shrink-0 text-faint" />
+                    <span className="min-w-0 flex-1 truncate font-mono text-[0.6875rem]">
+                      {sub.path}
+                    </span>
+                    {statusBadge ? (
+                      <span
+                        className={`shrink-0 rounded px-1 py-0.5 text-[0.5625rem] font-medium leading-none ${statusBadge.cls}`}
+                      >
+                        {statusBadge.text}
+                      </span>
+                    ) : (
+                      <span className="tnum shrink-0 font-mono text-[0.59375rem] text-faint">
+                        {sub.short_id}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </>
+          )}
+          {submoduleMenu && (
+            <ContextMenu
+              x={submoduleMenu.x}
+              y={submoduleMenu.y}
+              items={[
+                {
+                  label: "在新标签页打开子模块",
+                  hint:
+                    submoduleMenu.entry.status === "uninitialized"
+                      ? "先初始化"
+                      : "双击",
+                  disabled: submoduleMenu.entry.status === "uninitialized",
+                  onSelect: () => void openRepo(submoduleMenu.entry.abs_path),
+                },
+                {
+                  label: "用外部程序打开",
+                  disabled: submoduleMenu.entry.status === "uninitialized",
+                  submenu: OPEN_TARGET_OPTIONS.map((item) => ({
+                    label: item.label,
+                    onSelect: () =>
+                      void openPathWith(submoduleMenu.entry.abs_path, item.value),
+                  })),
+                },
+                { kind: "separator" },
+                {
+                  label: "初始化并更新此子模块",
+                  hint: "update --init",
+                  onSelect: () => void updateSubmodule(submoduleMenu.entry.path),
+                },
+                {
+                  label: "更新全部子模块",
+                  hint: "recursive",
+                  onSelect: () => void updateSubmodule(),
+                },
+                {
+                  label: "同步子模块地址",
+                  hint: "sync",
+                  onSelect: () => void syncSubmodules(submoduleMenu.entry.path),
+                },
+                { kind: "separator" },
+                {
+                  label: "复制子模块路径",
+                  onSelect: () => void copyText(submoduleMenu.entry.abs_path, "子模块路径"),
+                },
+              ]}
+              onClose={() => setSubmoduleMenu(null)}
+            />
+          )}
+        </>
       )}
 
       <SectionHeader

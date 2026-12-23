@@ -37,6 +37,7 @@ import type {
   RepoStatus,
   ShellIntegrationStatus,
   StashEntry,
+  SubmoduleEntry,
   UserIdentity,
   WorktreeEntry,
 } from "./types";
@@ -349,6 +350,13 @@ export const ipc = {
   // ── 逐行追溯（git blame） ──
   getFileBlame: (path: string, rev?: string | null) =>
     cmd<FileBlameResult>("get_file_blame", { path, rev: rev ?? null }),
+
+  // ── Submodule（子模块）管理 ──
+  listSubmodules: () => cmd<SubmoduleEntry[]>("list_submodules"),
+  submoduleUpdate: (path?: string | null, init = true, recursive = true) =>
+    cmd<string>("submodule_update", { path: path ?? null, init, recursive }),
+  submoduleSync: (path?: string | null) =>
+    cmd<string>("submodule_sync", { path: path ?? null }),
 };
 
 export function listenRepoChanged(cb: (change: RepoChange) => void): Promise<() => void> {

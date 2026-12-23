@@ -10,6 +10,8 @@ import { useRepo } from "./stores/repo";
 import { useCommandLog } from "./stores/commandLog";
 import { useTheme } from "./theme";
 import { useAppearance, ZOOM } from "./appearance";
+import { useKeybindings } from "./stores/keybindings";
+import { isEditableTarget, matchesShortcut } from "./lib/keybindings";
 import { useAi } from "./stores/ai";
 import { Sidebar } from "./components/Sidebar";
 import { Toolbar } from "./components/Toolbar";
@@ -83,30 +85,82 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 界面缩放快捷键（Ctrl+= / Ctrl+- / Ctrl+0）与命令面板快捷键（Ctrl+K）
+  // 全局快捷键统一分发（从 useKeybindings 读取用户自定义键位）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
-      if (e.key.toLowerCase() === "k") {
+      // 设置弹窗打开时若正在录制快捷键，不抢占按键
+      if (useAppearance.getState().settingsOpen) return;
+      const b = useKeybindings.getState().bindings;
+      const hasRepo = useRepo.getState().meta !== null;
+
+      if (matchesShortcut(e, b.commandPalette)) {
         e.preventDefault();
         useRepo.getState().toggleCommandPalette();
         return;
       }
-      if (e.key === "`") {
+      if (matchesShortcut(e, b.commandLog)) {
         e.preventDefault();
         useCommandLog.getState().toggle();
         return;
       }
+      if (matchesShortcut(e, b.openSettings)) {
+        e.preventDefault();
+        useAppearance.getState().openSettings();
+        return;
+      }
       const zoom = useAppearance.getState();
-      if (e.key === "=" || e.key === "+") {
+      if (matchesShortcut(e, b.zoomIn)) {
         e.preventDefault();
         zoom.bumpZoom(1);
-      } else if (e.key === "-" || e.key === "_") {
+        return;
+      }
+      if (matchesShortcut(e, b.zoomOut)) {
         e.preventDefault();
         zoom.bumpZoom(-1);
-      } else if (e.key === "0" && zoom.zoom !== ZOOM.default) {
+        return;
+      }
+      if (matchesShortcut(e, b.zoomReset) && zoom.zoom !== ZOOM.default) {
         e.preventDefault();
         zoom.resetZoom();
+        return;
+      }
+
+      if (!hasRepo) return;
+
+      if (matchesShortcut(e, b.refreshRepo)) {
+        e.preventDefault();
+        void useRepo.getState().refresh();
+        return;
+      }
+      if (matchesShortcut(e, b.focusSearch)) {
+        e.preventDefault();
+        useRepo.getState().setMainTab("history");
+        const input = document.getElementById("fumigit-graph-search") as HTMLInputElement | null;
+        if (input) {
+          input.focus();
+          input.select();
+        }
+        return;
+      }
+      if (matchesShortcut(e, b.tabChanges)) {
+        e.preventDefault();
+        useRepo.getState().setMainTab("changes");
+        return;
+      }
+      if (matchesShortcut(e, b.tabHistory)) {
+        e.preventDefault();
+        useRepo.getState().setMainTab("history");
+        return;
+      }
+      if (!isEditableTarget(e.target) && matchesShortcut(e, b.newBranch)) {
+        e.preventDefault();
+        useRepo.getState().createBranchFlow();
+        return;
+      }
+      if (!isEditableTarget(e.target) && matchesShortcut(e, b.openReflog)) {
+        e.preventDefault();
+        useRepo.getState().openReflog();
+        return;
       }
     };
     window.addEventListener("keydown", onKey, true);

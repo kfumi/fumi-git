@@ -45,6 +45,15 @@ import {
 import { aiErrorText, useAi } from "../stores/ai";
 import { useRepo } from "../stores/repo";
 import { useUpdater } from "../stores/updater";
+import { useKeybindings } from "../stores/keybindings";
+import {
+  eventToShortcut,
+  findShortcutConflict,
+  formatShortcutParts,
+  SHORTCUT_DEFINITIONS,
+  SHORTCUT_GROUPS,
+  type ShortcutActionId,
+} from "../lib/keybindings";
 import { computeProgress, formatBytes } from "../lib/updater";
 import { asGitError, ipc } from "../lib/ipc";
 import { normalizeOpenTarget, OPEN_TARGET_OPTIONS } from "../lib/openTargets";
@@ -62,7 +71,7 @@ import type {
 } from "../lib/types";
 import logo from "../assets/logo.png";
 
-type SettingsTab = "general" | "repo" | "appearance" | "ai" | "about";
+type SettingsTab = "general" | "repo" | "appearance" | "shortcuts" | "ai" | "about";
 
 const APP_VERSION = "0.1.0";
 
@@ -70,6 +79,7 @@ const TABS: Array<{ id: SettingsTab; label: string; desc: string; icon: typeof P
   { id: "general", label: "常规", desc: "代码对比偏好、外部打开程序与提交身份", icon: SlidersHorizontal },
   { id: "repo", label: "仓库", desc: "当前仓库提交身份、.gitignore 编辑与 Git Hooks 状态", icon: FolderGit2 },
   { id: "appearance", label: "外观", desc: "主题模式、字体栈与界面缩放比例", icon: Palette },
+  { id: "shortcuts", label: "快捷键", desc: "自定义全局工作台、视图切换与提交图谱键盘导航", icon: Keyboard },
   { id: "ai", label: "AI 助手", desc: "提交信息生成与合并冲突取舍建议", icon: Sparkles },
   { id: "about", label: "关于", desc: "版本信息、架构特性与常用快捷键", icon: Info },
 ];
@@ -78,16 +88,17 @@ export function SettingsDialog() {
   const open = useAppearance((s) => s.settingsOpen);
   const close = useAppearance((s) => s.closeSettings);
   const [tab, setTab] = useState<SettingsTab>("general");
+  const [recordingShortcut, setRecordingShortcut] = useState(false);
 
-  // Escape 关闭（捕获阶段，避免输入框焦点拦截）
+  // Escape 关闭（捕获阶段，避免输入框焦点拦截；正在录制快捷键时交给录制器处理）
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
+      if (e.key === "Escape" && !recordingShortcut) close();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, close]);
+  }, [open, close, recordingShortcut]);
 
   if (!open) return null;
   const activeTab = TABS.find((t) => t.id === tab) ?? TABS[0];
@@ -163,6 +174,9 @@ export function SettingsDialog() {
             {tab === "general" && <GeneralTab onOpenRepoTab={() => setTab("repo")} />}
             {tab === "repo" && <RepoTab />}
             {tab === "appearance" && <AppearanceTab />}
+            {tab === "shortcuts" && (
+              <ShortcutsTab onRecordingChange={setRecordingShortcut} />
+            )}
             {tab === "ai" && <AiTab />}
             {tab === "about" && <AboutTab />}
           </div>
@@ -1610,6 +1624,176 @@ function AboutTab() {
         <span>com.fumigit.app</span>
         <span>Tauri 2 · Rust · React 19</span>
       </div>
+    </div>
+  );
+}
+
+function ShortcutsTab({
+  onRecordingChange,
+}: {
+  onRecordingChange: (recording: boolean) => void;
+}) {
+  const bindings = useKeybindings((s) => s.bindings);
+  const overrides = useKeybindings((s) => s.overrides);
+  const setBinding = useKeybindings((s) => s.setBinding);
+  const resetBinding = useKeybindings((s) => s.resetBinding);
+  const resetAll = useKeybindings((s) => s.resetAll);
+
+  const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
+  const [conflict, setConflict] = useState<{
+    targetId: ShortcutActionId;
+    combo: string;
+    conflictLabel: string;
+  } | null>(null);
+
+  useEffect(() => {
+    onRecordingChange(recordingId !== null);
+    return () => onRecordingChange(false);
+  }, [recordingId, onRecordingChange]);
+
+  useEffect(() => {
+    if (!recordingId) return;
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setRecordingId(null);
+        setConflict(null);
+        return;
+      }
+      const combo = eventToShortcut(e);
+      if (!combo) return;
+      const hit = findShortcutConflict(bindings, recordingId, combo);
+      if (hit) {
+        setConflict({
+          targetId: recordingId,
+          combo,
+          conflictLabel: hit.label,
+        });
+        return;
+      }
+      setBinding(recordingId, combo);
+      setRecordingId(null);
+      setConflict(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [recordingId, bindings, setBinding]);
+
+  const overrideCount = Object.keys(overrides).length;
+
+  return (
+    <div>
+      <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-brd-soft bg-panel2/40 px-4 py-2.5 text-xs">
+        <span className="text-dim">
+          点击任意快捷键帽即可录制新按键；按 <kbd className="rounded border border-brd bg-bg px-1 py-0.5 font-mono text-[0.625rem] text-ink">Esc</kbd> 取消录制。
+        </span>
+        {overrideCount > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              resetAll();
+              setRecordingId(null);
+              setConflict(null);
+            }}
+            className="btn-ghost !h-7 shrink-0 !px-2.5 text-[0.6875rem]"
+          >
+            <RotateCcw size={11} aria-hidden />
+            全部恢复默认（{overrideCount}）
+          </button>
+        )}
+      </div>
+
+      {conflict && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-warn/30 bg-warn-soft px-4 py-2.5 text-xs text-warn">
+          <span>
+            快捷键 <strong className="font-mono">{conflict.combo}</strong> 与「{conflict.conflictLabel}」冲突
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setBinding(conflict.targetId, conflict.combo);
+                setRecordingId(null);
+                setConflict(null);
+              }}
+              className="rounded-md bg-warn/20 px-2 py-1 text-[0.6875rem] font-medium text-warn hover:bg-warn/30"
+            >
+              仍要覆盖
+            </button>
+            <button
+              type="button"
+              onClick={() => setConflict(null)}
+              className="rounded-md px-2 py-1 text-[0.6875rem] text-dim hover:bg-hover hover:text-ink"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
+      {SHORTCUT_GROUPS.map((group) => {
+        const defs = SHORTCUT_DEFINITIONS.filter((d) => d.group === group);
+        return (
+          <GroupCard key={group} title={group}>
+            {defs.map((def) => {
+              const current = bindings[def.id];
+              const isCustom = overrides[def.id] !== undefined;
+              const isRecording = recordingId === def.id;
+              const parts = formatShortcutParts(current);
+              return (
+                <SettingRow
+                  key={def.id}
+                  label={def.label}
+                  hint={def.description}
+                >
+                  <div className="flex items-center gap-1.5">
+                    {isCustom && !isRecording && (
+                      <button
+                        type="button"
+                        onClick={() => resetBinding(def.id)}
+                        title={`恢复默认（${def.defaultBinding}）`}
+                        aria-label={`恢复 ${def.label} 默认快捷键`}
+                        className="flex h-6 w-6 items-center justify-center rounded-md text-faint transition-colors hover:bg-hover hover:text-ink"
+                      >
+                        <RotateCcw size={11} aria-hidden />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConflict(null);
+                        setRecordingId(isRecording ? null : def.id);
+                      }}
+                      className={
+                        "flex h-7 min-w-[96px] items-center justify-center gap-1 rounded-lg border px-2.5 text-xs transition-colors " +
+                        (isRecording
+                          ? "border-accent bg-accent-soft text-accent-ink"
+                          : isCustom
+                            ? "border-accent/40 bg-panel2 text-ink hover:border-accent"
+                            : "border-brd bg-bg/80 text-ink hover:border-brd-strong hover:bg-panel2")
+                      }
+                    >
+                      {isRecording ? (
+                        <span className="text-[0.6875rem] font-medium">请按键…</span>
+                      ) : (
+                        parts.map((k, idx) => (
+                          <kbd
+                            key={`${k}-${idx}`}
+                            className="rounded border border-brd bg-panel px-1.5 py-0.5 font-mono text-[0.625rem] leading-none text-ink"
+                          >
+                            {k}
+                          </kbd>
+                        ))
+                      )}
+                    </button>
+                  </div>
+                </SettingRow>
+              );
+            })}
+          </GroupCard>
+        );
+      })}
     </div>
   );
 }

@@ -527,6 +527,7 @@ export function Toolbar() {
             </button>
             <Search size={12} className="shrink-0 opacity-65" aria-hidden />
             <input
+              id="fumigit-graph-search"
               value={inputVal}
               onChange={(e) => {
                 if (searchMode === "local") setFilter(e.target.value);

@@ -155,6 +155,9 @@ pub fn run() {
             commands::list_prune_candidates,
             commands::delete_branches,
             commands::get_file_blame,
+            commands::list_submodules,
+            commands::submodule_update,
+            commands::submodule_sync,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

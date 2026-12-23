@@ -1351,6 +1351,34 @@ pub async fn get_file_blame(
     .await
 }
 
+#[tauri::command]
+pub async fn list_submodules(
+    state: State<'_, AppState>,
+) -> Result<Vec<git::SubmoduleEntry>, GitError> {
+    offload(state, git::list_submodules).await
+}
+
+#[tauri::command]
+pub async fn submodule_update(
+    state: State<'_, AppState>,
+    path: Option<String>,
+    init: bool,
+    recursive: bool,
+) -> Result<String, GitError> {
+    offload_write(state, move |repo| {
+        git::submodule_update(repo, path.as_deref(), init, recursive)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn submodule_sync(
+    state: State<'_, AppState>,
+    path: Option<String>,
+) -> Result<String, GitError> {
+    offload_write(state, move |repo| git::submodule_sync(repo, path.as_deref())).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

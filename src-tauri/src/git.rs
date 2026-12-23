@@ -3842,6 +3842,161 @@ pub fn get_file_blame(
     })
 }
 
+// ── Submodule（子模块）管理 ──────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SubmoduleEntry {
+    pub path: String,
+    pub abs_path: String,
+    pub commit_id: String,
+    pub short_id: String,
+    pub describe: Option<String>,
+    /// "clean" | "modified" | "uninitialized" | "conflict"
+    pub status: String,
+    pub url: Option<String>,
+}
+
+/// 列出仓库的子模块（无 `.gitmodules` 时直接返回空，避免无谓 spawn）。
+pub fn list_submodules(repo: &GitRepo) -> GitResult<Vec<SubmoduleEntry>> {
+    let gitmodules = repo.root.join(".gitmodules");
+    if !gitmodules.is_file() {
+        return Ok(Vec::new());
+    }
+
+    // 从 .gitmodules 解析 path -> url 映射
+    let mut name_to_path: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut name_to_url: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    if let Ok(cfg_out) = repo.run(&[
+        "config",
+        "--file",
+        ".gitmodules",
+        "--get-regexp",
+        r"^submodule\..*\.(path|url)$",
+    ]) {
+        for line in cfg_out.lines() {
+            if let Some((key, val)) = line.split_once(' ') {
+                if let Some(rest) = key.strip_prefix("submodule.") {
+                    if let Some(name) = rest.strip_suffix(".path") {
+                        name_to_path.insert(name.to_string(), val.trim().replace('\\', "/"));
+                    } else if let Some(name) = rest.strip_suffix(".url") {
+                        name_to_url.insert(name.to_string(), val.trim().to_string());
+                    }
+                }
+            }
+        }
+    }
+    let mut path_to_url: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    for (name, path) in name_to_path {
+        if let Some(url) = name_to_url.get(&name) {
+            path_to_url.insert(path, url.clone());
+        }
+    }
+
+    let raw = repo.run(&["submodule", "status", "--recursive"])?;
+    let mut out = Vec::new();
+    for raw_line in raw.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.len() < 2 {
+            continue;
+        }
+        let prefix = line.as_bytes()[0] as char;
+        let status = match prefix {
+            '-' => "uninitialized",
+            '+' => "modified",
+            'U' => "conflict",
+            _ => "clean",
+        };
+        let rest = line[1..].trim_start();
+        let Some((hash, after_hash)) = rest.split_once(' ') else {
+            continue;
+        };
+        let after_hash = after_hash.trim();
+        let (path_raw, describe) = if let Some(idx) = after_hash.rfind(" (") {
+            if after_hash.ends_with(')') {
+                let p = after_hash[..idx].trim();
+                let d = after_hash[idx + 2..after_hash.len() - 1].trim();
+                (p, if d.is_empty() { None } else { Some(d.to_string()) })
+            } else {
+                (after_hash, None)
+            }
+        } else {
+            (after_hash, None)
+        };
+        let norm_path = path_raw.replace('\\', "/");
+        if norm_path.is_empty() {
+            continue;
+        }
+        let abs_path = repo
+            .root
+            .join(&norm_path)
+            .to_string_lossy()
+            .to_string();
+        let short_id: String = hash.chars().take(7).collect();
+        let url = path_to_url.get(&norm_path).cloned();
+        out.push(SubmoduleEntry {
+            path: norm_path,
+            abs_path,
+            commit_id: hash.to_string(),
+            short_id,
+            describe,
+            status: status.to_string(),
+            url,
+        });
+    }
+    Ok(out)
+}
+
+/// 初始化并更新子模块（`git submodule update [--init] [--recursive] [-- <path>]`）。
+pub fn submodule_update(
+    repo: &GitRepo,
+    path: Option<&str>,
+    init: bool,
+    recursive: bool,
+) -> GitResult<String> {
+    let mut args = vec!["submodule", "update"];
+    if init {
+        args.push("--init");
+    }
+    if recursive {
+        args.push("--recursive");
+    }
+    let clean_path = path.map(|p| p.trim().replace('\\', "/"));
+    if let Some(ref p) = clean_path {
+        if !p.is_empty() {
+            if p.starts_with('/') || p.starts_with('-') || p.split('/').any(|s| s == "..") {
+                return Err(GitError::CommandFailed("非法子模块路径".into()));
+            }
+            args.push("--");
+            args.push(p);
+        }
+    }
+    repo.run(&args)?;
+    Ok(match clean_path.as_deref().filter(|s| !s.is_empty()) {
+        Some(p) => format!("已更新子模块 {p}"),
+        None => "已更新全部子模块".into(),
+    })
+}
+
+/// 同步子模块远程 URL（`git submodule sync --recursive [-- <path>]`）。
+pub fn submodule_sync(repo: &GitRepo, path: Option<&str>) -> GitResult<String> {
+    let mut args = vec!["submodule", "sync", "--recursive"];
+    let clean_path = path.map(|p| p.trim().replace('\\', "/"));
+    if let Some(ref p) = clean_path {
+        if !p.is_empty() {
+            if p.starts_with('/') || p.starts_with('-') || p.split('/').any(|s| s == "..") {
+                return Err(GitError::CommandFailed("非法子模块路径".into()));
+            }
+            args.push("--");
+            args.push(p);
+        }
+    }
+    repo.run(&args)?;
+    Ok("已同步子模块配置".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7764,6 +7919,51 @@ mod tests {
 
         // 拒绝非法路径
         assert!(get_file_blame(&opened, "../escape.txt", None).is_err());
+    }
+
+    #[test]
+    fn list_and_sync_submodules() {
+        // 无子模块的普通仓库应直接返回空列表
+        let plain = repo();
+        let plain_repo = GitRepo::open(plain.path()).unwrap();
+        assert!(list_submodules(&plain_repo).unwrap().is_empty());
+
+        // 构造真实本地子模块仓库并添加到父仓库
+        let sub_tmp = repo();
+        fs::write(sub_tmp.path().join("lib.rs"), "pub fn hi() {}\n").unwrap();
+        git(sub_tmp.path(), &["add", "."]);
+        git(sub_tmp.path(), &["commit", "-m", "sub init"]);
+
+        let parent = repo();
+        fs::write(parent.path().join("README.md"), "# parent\n").unwrap();
+        git(parent.path(), &["add", "."]);
+        git(parent.path(), &["commit", "-m", "parent init"]);
+
+        let sub_url = sub_tmp.path().to_string_lossy().to_string();
+        git(
+            parent.path(),
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                &sub_url,
+                "deps/sub",
+            ],
+        );
+        git(parent.path(), &["commit", "-m", "add submodule"]);
+
+        let opened = GitRepo::open(parent.path()).unwrap();
+        let subs = list_submodules(&opened).unwrap();
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].path, "deps/sub");
+        assert_eq!(subs[0].status, "clean");
+        assert!(subs[0].url.is_some());
+        assert_eq!(subs[0].short_id.len(), 7);
+
+        // sync 与非法路径校验
+        assert!(submodule_sync(&opened, Some("deps/sub")).is_ok());
+        assert!(submodule_update(&opened, Some("../evil"), true, true).is_err());
     }
 }
 

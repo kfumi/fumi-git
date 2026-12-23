@@ -25,6 +25,8 @@ import { useGraphLayout } from "../graph/useGraphLayout";
 import { filterCommits, useRepo } from "../stores/repo";
 import { useTheme } from "../theme";
 import { useAppearance } from "../appearance";
+import { useKeybindings } from "../stores/keybindings";
+import { isEditableTarget, matchesShortcut } from "../lib/keybindings";
 import { logFilterActive } from "../lib/filterMenu";
 import { absTime, avatarColor, relTime } from "../lib/format";
 import { classifyRef, isRealBranchRef } from "../lib/refs";
@@ -208,6 +210,8 @@ export function GraphList() {
   const scrollToId = useRepo((s) => s.scrollToId);
   const scrollNonce = useRepo((s) => s.scrollNonce);
   const summary = useRepo((s) => s.summary);
+  const status = useRepo((s) => s.status);
+  const setMainTab = useRepo((s) => s.setMainTab);
   const remotes = useRepo((s) => s.remotes);
   const compare = useRepo((s) => s.compare);
   const compareCommits = useRepo((s) => s.compareCommits);
@@ -334,13 +338,11 @@ export function GraphList() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [metaPath, rows.length > 0]);
 
-  // 键盘导航（↑ / ↓ 或 J / K）：在历史视图且无输入框/弹窗聚焦时快速浏览提交与 diff
+  // 键盘导航：统一接入 useKeybindings（支持在设置中自定义），并保留 j/k 与 Home/End/PageUp/PageDown
   useEffect(() => {
     if (mainTab !== "history") return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      const tag = (document.activeElement as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (isEditableTarget(e.target)) return;
       const st = useRepo.getState();
       if (
         st.dialog ||
@@ -349,6 +351,8 @@ export function GraphList() {
         st.remoteDialogOpen ||
         st.reflogOpen ||
         st.fileHistoryPath ||
+        st.fileBlameTarget ||
+        st.branchPruneOpen ||
         st.interactiveRebaseOnto ||
         st.conflictDialogOpen ||
         st.worktreeDialog ||
@@ -356,18 +360,62 @@ export function GraphList() {
       ) {
         return;
       }
-      let delta = 0;
-      if (e.key === "ArrowDown" || e.key === "j") delta = 1;
-      else if (e.key === "ArrowUp" || e.key === "k") delta = -1;
-      else return;
+
+      const b = useKeybindings.getState().bindings;
+
+      if (matchesShortcut(e, b.graphQuickSearch)) {
+        e.preventDefault();
+        const input = document.getElementById("fumigit-graph-search") as HTMLInputElement | null;
+        if (input) {
+          input.focus();
+          input.select();
+        }
+        return;
+      }
+
+      if (matchesShortcut(e, b.graphJumpHead)) {
+        e.preventDefault();
+        const head = rows.find((r) => r.refs.includes("HEAD"));
+        if (head) {
+          void selectRefTip(head.id);
+        } else if (rows[0]) {
+          void select(rows[0].id);
+        }
+        return;
+      }
+
+      if (matchesShortcut(e, b.graphToggleDetail)) {
+        e.preventDefault();
+        if (!selectedId && rows[0]) {
+          void select(rows[0].id);
+        } else {
+          (document.getElementById("detail-panel") as HTMLElement | null)?.focus();
+        }
+        return;
+      }
+
       if (rows.length === 0) return;
 
-      e.preventDefault();
       const curIdx = selectedId ? rows.findIndex((r) => r.id === selectedId) : -1;
-      const nextIdx =
-        curIdx < 0
-          ? 0
-          : Math.min(rows.length - 1, Math.max(0, curIdx + delta));
+      let nextIdx: number | null = null;
+      if (matchesShortcut(e, b.graphNext) || (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "j")) {
+        nextIdx = curIdx < 0 ? 0 : Math.min(rows.length - 1, curIdx + 1);
+      } else if (matchesShortcut(e, b.graphPrev) || (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "k")) {
+        nextIdx = curIdx < 0 ? 0 : Math.max(0, curIdx - 1);
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Home") {
+        nextIdx = 0;
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "End") {
+        nextIdx = rows.length - 1;
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "PageDown") {
+        const step = Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? ROW_H * 10) / ROW_H) - 1);
+        nextIdx = curIdx < 0 ? 0 : Math.min(rows.length - 1, curIdx + step);
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "PageUp") {
+        const step = Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? ROW_H * 10) / ROW_H) - 1);
+        nextIdx = curIdx < 0 ? 0 : Math.max(0, curIdx - step);
+      }
+
+      if (nextIdx === null) return;
+      e.preventDefault();
       const target = rows[nextIdx];
       if (!target) return;
       void select(target.id);
@@ -383,7 +431,7 @@ export function GraphList() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [mainTab, rows, selectedId, select]);
+  }, [mainTab, rows, selectedId, select, selectRefTip]);
 
   const onScroll = useCallback(() => {
     cancelAnimationFrame(rafRef.current);
@@ -409,12 +457,23 @@ export function GraphList() {
     return () => ro.disconnect();
   }, []);
 
-  const onKeyDown = (e: React.KeyboardEvent) => {
-    // ArrowUp / ArrowDown 已由上方 window keydown 统一处理（避免容器聚焦时双重触发跳行）
-    if (e.key !== "Enter") return;
-    e.preventDefault();
-    (document.getElementById("detail-panel") as HTMLElement | null)?.focus();
-  };
+  // 图谱 WIP 虚拟节点：存在未提交改动且处于默认无筛选视图时，在提交图谱顶部连向 HEAD
+  const wipCounts = useMemo(() => {
+    if (!status) return { total: 0, staged: 0, unstaged: 0, unmerged: 0 };
+    const staged = status.staged.length;
+    const unstaged = status.unstaged.length;
+    const unmerged = status.unmerged.length;
+    return { total: staged + unstaged + unmerged, staged, unstaged, unmerged };
+  }, [status]);
+
+  const showWipNode =
+    wipCounts.total > 0 && !logFilterActive(logFilter) && filter.trim().length === 0;
+
+  const headLane = useMemo(() => {
+    const head = rows.find((r) => r.refs.includes("HEAD"));
+    if (!head) return 0;
+    return graph.nodes.get(head.id)?.lane ?? 0;
+  }, [rows, graph]);
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg">
@@ -432,12 +491,70 @@ export function GraphList() {
           <span className="text-right">哈希</span>
         </div>
       </div>
+      {showWipNode && (
+        <button
+          type="button"
+          onClick={() => setMainTab("changes")}
+          style={{ paddingLeft: graphW + 16 }}
+          title="点击切换到「改动」工作区查看或提交这些未提交改动"
+          className="group relative flex h-11 w-full shrink-0 items-center border-b border-dashed border-brd bg-panel2/35 pr-4 text-left transition-colors hover:bg-hover"
+        >
+          {/* 虚拟 WIP 虚线圆环 + 向下虚线连向 HEAD 轨道 */}
+          <span
+            aria-hidden
+            style={{ left: laneX(headLane) }}
+            className="pointer-events-none absolute top-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center"
+          >
+            <span
+              className={
+                "h-2.5 w-2.5 rounded-full border-[1.5px] border-dashed " +
+                (wipCounts.unmerged > 0
+                  ? "border-bad bg-bad-soft"
+                  : "border-warn bg-warn-soft")
+              }
+            />
+          </span>
+          <span
+            aria-hidden
+            style={{ left: laneX(headLane) - 0.5 }}
+            className="pointer-events-none absolute bottom-0 top-[calc(50%+5px)] w-[1px] border-l border-dashed border-warn/60"
+          />
+          <div className="grid w-full grid-cols-[1fr_84px_112px_58px] items-center gap-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="truncate text-[0.8125rem] font-medium text-ink group-hover:text-accent-ink">
+                未提交改动（WIP）
+              </span>
+              {wipCounts.unmerged > 0 && (
+                <span className="tnum shrink-0 rounded bg-bad-soft px-1.5 py-0.5 font-mono text-[0.59375rem] font-medium text-bad">
+                  冲突 {wipCounts.unmerged}
+                </span>
+              )}
+              {wipCounts.staged > 0 && (
+                <span className="tnum shrink-0 rounded bg-ok-soft px-1.5 py-0.5 font-mono text-[0.59375rem] font-medium text-ok">
+                  已暂存 {wipCounts.staged}
+                </span>
+              )}
+              {wipCounts.unstaged > 0 && (
+                <span className="tnum shrink-0 rounded bg-warn-soft px-1.5 py-0.5 font-mono text-[0.59375rem] font-medium text-warn">
+                  未暂存 {wipCounts.unstaged}
+                </span>
+              )}
+            </div>
+            <span className="truncate text-[0.71875rem] text-faint">工作区</span>
+            <span className="truncate text-right font-mono text-[0.65625rem] text-faint">
+              当前
+            </span>
+            <span className="truncate text-right font-mono text-[0.65625rem] text-warn">
+              WIP
+            </span>
+          </div>
+        </button>
+      )}
       <div
         ref={scrollRef}
         className="relative min-h-0 flex-1 overflow-y-auto outline-none"
         tabIndex={0}
         onScroll={onScroll}
-        onKeyDown={onKeyDown}
         aria-label="提交图谱"
       >
         <CanvasGraph

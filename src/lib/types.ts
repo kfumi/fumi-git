@@ -426,3 +426,14 @@ export interface FileBlameResult {
   rev: string | null;
   lines: BlameLine[];
 }
+
+/** Git 子模块（Submodule）条目 */
+export interface SubmoduleEntry {
+  path: string;
+  abs_path: string;
+  commit_id: string;
+  short_id: string;
+  describe: string | null;
+  status: "clean" | "modified" | "uninitialized" | "conflict";
+  url: string | null;
+}

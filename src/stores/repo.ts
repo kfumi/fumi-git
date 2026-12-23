@@ -40,6 +40,7 @@ import type {
   RepoMeta,
   RepoStatus,
   StashEntry,
+  SubmoduleEntry,
   UserIdentity,
   WorktreeEntry,
 } from "../lib/types";
@@ -186,6 +187,12 @@ interface RepoState {
   stashes: StashEntry[];
   /** git linked worktree 列表（主工作树恒在首位） */
   worktrees: WorktreeEntry[];
+  /** 当前仓库的 Git 子模块列表 */
+  submodules: SubmoduleEntry[];
+  /** 更新子模块（不传 path 时更新全部） */
+  updateSubmodule: (path?: string) => Promise<void>;
+  /** 同步子模块 URL 配置 */
+  syncSubmodules: (path?: string) => Promise<void>;
   /** 新建工作树对话框；null = 关闭 */
   worktreeDialog: { prefillBranch?: string } | null;
   /** 只重拉工作树列表（watcher 的 worktrees 分类单独走这条） */
@@ -857,6 +864,7 @@ export function emptyRepoSessionState() {
     dialog: null as DialogDesc | null,
     stashes: [] as StashEntry[],
     worktrees: [] as WorktreeEntry[],
+    submodules: [] as SubmoduleEntry[],
     worktreeDialog: null as { prefillBranch?: string } | null,
     stashView: null as { index: number; patch: string | null; loading: boolean } | null,
     conflictView: null as {
@@ -1040,7 +1048,7 @@ async function doRefreshOnce(
   if (!meta) return;
   try {
     const token = ++logToken;
-    const [page, status, summary, stashes, remotes, refs, identity, worktrees] =
+    const [page, status, summary, stashes, remotes, refs, identity, worktrees, submodules] =
       await Promise.all([
         fetchLogFirstPage(set, get, Math.max(PAGE, get().commits.length || PAGE)),
         ipc.getStatus().catch(() => null),
@@ -1050,6 +1058,9 @@ async function doRefreshOnce(
         ipc.listRefs().catch(() => [] as RefEntry[]),
         ipc.getUserIdentity().catch(() => null),
         ipc.listWorktrees().catch(() => [] as WorktreeEntry[]),
+        typeof ipc.listSubmodules === "function"
+          ? ipc.listSubmodules().catch(() => [] as SubmoduleEntry[])
+          : Promise.resolve([] as SubmoduleEntry[]),
       ]);
     const nextBranch = summary?.branch;
     const prevTabs = get().openTabs;
@@ -1064,6 +1075,7 @@ async function doRefreshOnce(
       remotes,
       refs,
       worktrees,
+      submodules,
       ...(tabsNeedSync
         ? {
             openTabs: prevTabs.map((t) =>
@@ -1218,6 +1230,7 @@ export const useRepo = create<RepoState>((set, get) => ({
   lastWriteAt: 0,
   stashes: [],
   worktrees: [],
+  submodules: [],
   worktreeDialog: null,
   stashView: null,
   conflictView: null,
@@ -2155,6 +2168,26 @@ export const useRepo = create<RepoState>((set, get) => ({
     if (!get().meta) return;
     const worktrees = await ipc.listWorktrees().catch(() => null);
     if (worktrees && get().meta) set({ worktrees });
+  },
+
+  updateSubmodule: async (path) => {
+    await runWrite(
+      set,
+      get,
+      path ? `正在更新子模块 ${path}…` : "正在更新全部子模块…",
+      path ? `已更新子模块 ${path}` : "已更新全部子模块",
+      () => ipc.submoduleUpdate(path ?? null, true, true),
+    );
+  },
+
+  syncSubmodules: async (path) => {
+    await runWrite(
+      set,
+      get,
+      "正在同步子模块配置…",
+      "已同步子模块配置",
+      () => ipc.submoduleSync(path ?? null),
+    );
   },
 
   openWorktree: async (path) => {
