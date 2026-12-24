@@ -41,6 +41,7 @@ import {
   MONO_FONT_PRESETS,
   FONT_SCALE,
   ZOOM,
+  type SettingsTab,
 } from "../appearance";
 import { aiErrorText, useAi } from "../stores/ai";
 import { useRepo } from "../stores/repo";
@@ -71,8 +72,6 @@ import type {
 } from "../lib/types";
 import logo from "../assets/logo.png";
 
-type SettingsTab = "general" | "repo" | "appearance" | "shortcuts" | "ai" | "about";
-
 const APP_VERSION = "0.1.0";
 
 const TABS: Array<{ id: SettingsTab; label: string; desc: string; icon: typeof Palette }> = [
@@ -87,7 +86,8 @@ const TABS: Array<{ id: SettingsTab; label: string; desc: string; icon: typeof P
 export function SettingsDialog() {
   const open = useAppearance((s) => s.settingsOpen);
   const close = useAppearance((s) => s.closeSettings);
-  const [tab, setTab] = useState<SettingsTab>("general");
+  const tab = useAppearance((s) => s.settingsTab);
+  const setTab = useAppearance((s) => s.setSettingsTab);
   const [recordingShortcut, setRecordingShortcut] = useState(false);
 
   // Escape 关闭（捕获阶段，避免输入框焦点拦截；正在录制快捷键时交给录制器处理）
@@ -305,6 +305,8 @@ function GeneralTab({ onOpenRepoTab }: { onOpenRepoTab: () => void }) {
   const identity = useRepo((s) => s.identity);
   const meta = useRepo((s) => s.meta);
   const pushToast = useRepo((s) => s.pushToast);
+  const autoCheckUpdates = useUpdater((s) => s.autoCheck);
+  const setAutoCheckUpdates = useUpdater((s) => s.setAutoCheck);
   const current = normalizeOpenTarget(configured);
   const [shellStatus, setShellStatus] = useState<ShellIntegrationStatus | null>(null);
   const [shellBusy, setShellBusy] = useState(false);
@@ -426,6 +428,20 @@ function GeneralTab({ onOpenRepoTab }: { onOpenRepoTab: () => void }) {
           点击顶部工具栏打开按钮时直接启动该程序，也可通过旁边的下拉菜单临时切换。
         </p>
       </div>
+
+      {/* 启动自动检查更新 */}
+      <GroupCard title="应用更新">
+        <SettingRow
+          label="启动时自动检查更新"
+          hint="应用启动后在后台静默检查 GitHub Releases 新版本，网络异常不打扰"
+        >
+          <Toggle
+            checked={autoCheckUpdates}
+            onChange={setAutoCheckUpdates}
+            ariaLabel="启动时自动检查更新"
+          />
+        </SettingRow>
+      </GroupCard>
 
       {/* Windows 资源管理器右键集成（HKCU，无需管理员权限） */}
       {shellStatus?.supported && (

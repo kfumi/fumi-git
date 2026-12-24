@@ -14,6 +14,26 @@ export type UpdateStatus =
   | "ready"
   | "error";
 
+const AUTO_CHECK_KEY = "fumigit.auto-check-updates";
+const SKIPPED_VERSION_KEY = "fumigit.skipped-update-version";
+
+function loadAutoCheck(): boolean {
+  try {
+    const raw = localStorage.getItem(AUTO_CHECK_KEY);
+    return raw === null ? true : raw !== "false";
+  } catch {
+    return true;
+  }
+}
+
+function loadSkippedVersion(): string | null {
+  try {
+    return localStorage.getItem(SKIPPED_VERSION_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
 interface UpdaterState {
   currentVersion: string;
   status: UpdateStatus;
@@ -24,10 +44,20 @@ interface UpdaterState {
   totalBytes: number | null;
   error: string | null;
   checkedAt: number | null;
+  /** 是否在启动时静默自动检查更新（默认开启） */
+  autoCheck: boolean;
+  /** 用户选择「跳过此版本」的版本号 */
+  skippedVersion: string | null;
+  /** 本次会话中用户点「稍后」或「后台下载」收起了悬浮更新卡 */
+  cardDismissed: boolean;
   /** 内存持有 Update 句柄，供 downloadAndInstall 调用 */
   pendingUpdate: Update | null;
   hydrateVersion: () => Promise<void>;
-  checkForUpdates: () => Promise<void>;
+  setAutoCheck: (enabled: boolean) => void;
+  dismissCard: () => void;
+  reopenCard: () => void;
+  skipCurrentVersion: () => void;
+  checkForUpdates: (opts?: { silent?: boolean }) => Promise<void>;
   downloadAndInstall: () => Promise<void>;
   relaunchApp: () => Promise<void>;
 }
@@ -42,6 +72,9 @@ export const useUpdater = create<UpdaterState>((set, get) => ({
   totalBytes: null,
   error: null,
   checkedAt: null,
+  autoCheck: loadAutoCheck(),
+  skippedVersion: loadSkippedVersion(),
+  cardDismissed: false,
   pendingUpdate: null,
 
   hydrateVersion: async () => {
@@ -53,36 +86,71 @@ export const useUpdater = create<UpdaterState>((set, get) => ({
     }
   },
 
-  checkForUpdates: async () => {
-    if (get().status === "checking" || get().status === "downloading") return;
-    set({
-      status: "checking",
-      error: null,
-      downloadedBytes: 0,
-      totalBytes: null,
-    });
+  setAutoCheck: (enabled) => {
+    set({ autoCheck: enabled });
+    try {
+      localStorage.setItem(AUTO_CHECK_KEY, String(enabled));
+    } catch {
+      // ignore storage errors
+    }
+  },
+
+  dismissCard: () => set({ cardDismissed: true }),
+
+  reopenCard: () => set({ cardDismissed: false }),
+
+  skipCurrentVersion: () => {
+    const ver = get().availableVersion;
+    set({ skippedVersion: ver, cardDismissed: true });
+    try {
+      if (ver) localStorage.setItem(SKIPPED_VERSION_KEY, ver);
+    } catch {
+      // ignore storage errors
+    }
+  },
+
+  checkForUpdates: async (opts) => {
+    const silent = opts?.silent ?? false;
+    const curStatus = get().status;
+    if (curStatus === "checking" || curStatus === "downloading") return;
+    if (!silent) {
+      set({
+        status: "checking",
+        error: null,
+        downloadedBytes: 0,
+        totalBytes: null,
+      });
+    }
     try {
       const update = await check();
       if (!update) {
         set({
-          status: "up-to-date",
+          status: silent ? "idle" : "up-to-date",
           availableVersion: null,
           releaseNotes: null,
           releaseDate: null,
           pendingUpdate: null,
+          error: null,
           checkedAt: Date.now(),
         });
         return;
       }
+      const isSkipped = silent && update.version === get().skippedVersion;
       set({
         status: "available",
         availableVersion: update.version,
         releaseNotes: update.body ?? null,
         releaseDate: update.date ?? null,
         pendingUpdate: update,
+        error: null,
+        cardDismissed: isSkipped,
         checkedAt: Date.now(),
       });
     } catch (err) {
+      if (silent) {
+        // 静默检查失败绝不打扰用户
+        return;
+      }
       set({
         status: "error",
         error: classifyUpdaterError(err),
@@ -107,10 +175,10 @@ export const useUpdater = create<UpdaterState>((set, get) => ({
         } else if (event.event === "Progress") {
           set((s) => ({ downloadedBytes: s.downloadedBytes + event.data.chunkLength }));
         } else if (event.event === "Finished") {
-          set({ status: "ready" });
+          set({ status: "ready", cardDismissed: false });
         }
       });
-      set({ status: "ready" });
+      set({ status: "ready", cardDismissed: false });
     } catch (err) {
       set({
         status: "error",

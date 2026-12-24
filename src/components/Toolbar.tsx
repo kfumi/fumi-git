@@ -23,6 +23,7 @@ import {
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { FilterBar } from "./FilterBar";
 import { OpenTargetButton } from "./OpenTargetButton";
+import { ToolbarUpdatePill } from "./UpdateNotification";
 import {
   bindRepoMenuActions,
   DETACHED_HINT,
@@ -656,11 +657,12 @@ export function Toolbar() {
         >
           <ThemeIcon size={13} aria-hidden />
         </button>
+        <ToolbarUpdatePill />
         <button
           className="btn-ghost icon-btn"
           title="设置（字体 / 字号 / 缩放）"
           aria-label="设置"
-          onClick={openSettings}
+          onClick={() => openSettings()}
         >
           <Settings size={13} aria-hidden />
         </button>

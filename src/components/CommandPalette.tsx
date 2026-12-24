@@ -270,7 +270,7 @@ export function CommandPalette() {
         hint: "updater",
         keywords: "update gengxin 更新 检查版本 upgrade",
         run: () => {
-          openSettings();
+          openSettings("about");
           void checkForUpdates();
         },
       },

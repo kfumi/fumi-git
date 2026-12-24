@@ -13,6 +13,7 @@ import { useAppearance, ZOOM } from "./appearance";
 import { useKeybindings } from "./stores/keybindings";
 import { isEditableTarget, matchesShortcut } from "./lib/keybindings";
 import { useAi } from "./stores/ai";
+import { useUpdater } from "./stores/updater";
 import { Sidebar } from "./components/Sidebar";
 import { Toolbar } from "./components/Toolbar";
 import { RepoTabBar } from "./components/RepoTabBar";
@@ -36,6 +37,7 @@ import { InteractiveRebaseDialog } from "./components/InteractiveRebaseDialog";
 import { ReflogDialog } from "./components/ReflogDialog";
 import { RemoteDialog } from "./components/RemoteDialog";
 import { CommandPalette } from "./components/CommandPalette";
+import { UpdateNotification } from "./components/UpdateNotification";
 
 const SIDEBAR_MIN = 140;
 const SIDEBAR_MAX = 340;
@@ -76,9 +78,16 @@ export default function App() {
     // AI 配置与命令日志独立于仓库：并行初始化，失败不阻塞主流程
     void useAi.getState().hydrate();
     void useCommandLog.getState().hydrate();
+    void useUpdater.getState().hydrateVersion();
+    // 启动 3 秒后在后台静默检查更新（不阻塞首屏，失败不打扰）
+    const updateTimer = window.setTimeout(() => {
+      const u = useUpdater.getState();
+      if (u.autoCheck) void u.checkForUpdates({ silent: true });
+    }, 3000);
     const un = listenRepoChanged((change) => void useRepo.getState().applyRepoChange(change));
     const unLog = listenGitCommandLog((entry) => useCommandLog.getState().append(entry));
     return () => {
+      window.clearTimeout(updateTimer);
       void un.then((f) => f());
       void unLog.then((f) => f());
     };
@@ -187,7 +196,9 @@ export default function App() {
     return (
       <>
         <ToastHost />
+        <UpdateNotification />
         <Welcome />
+        <SettingsDialog />
         <CloneDialog />
         <CommandPalette />
       </>
@@ -227,6 +238,7 @@ export default function App() {
       </div>
       <CommandLogDrawer />
       <ToastHost />
+      <UpdateNotification />
       <DialogHost />
       <SettingsDialog />
       <ConflictDialog />

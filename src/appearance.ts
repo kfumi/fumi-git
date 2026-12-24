@@ -75,6 +75,8 @@ const applyFonts = (ui: string | null, mono: string | null) => {
   else delete el.dataset.monoFont;
 };
 
+export type SettingsTab = "general" | "repo" | "appearance" | "shortcuts" | "ai" | "about";
+
 interface AppearanceState {
   uiFont: string | null;
   monoFont: string | null;
@@ -82,8 +84,11 @@ interface AppearanceState {
   zoom: number;
   /** 设置对话框开合（工具栏齿轮触发） */
   settingsOpen: boolean;
+  /** 设置对话框当前激活页签 */
+  settingsTab: SettingsTab;
   hydrate: (cfg: AppConfig) => void;
-  openSettings: () => void;
+  openSettings: (tab?: SettingsTab) => void;
+  setSettingsTab: (tab: SettingsTab) => void;
   closeSettings: () => void;
   setUiFont: (key: string | null) => void;
   setMonoFont: (key: string | null) => void;
@@ -112,6 +117,7 @@ export const useAppearance = create<AppearanceState>((set, get) => ({
   fontScale: FONT_SCALE.default,
   zoom: ZOOM.default,
   settingsOpen: false,
+  settingsTab: "general",
 
   hydrate: (cfg) => {
     applyFonts(cfg.ui_font, cfg.mono_font);
@@ -125,7 +131,12 @@ export const useAppearance = create<AppearanceState>((set, get) => ({
     });
   },
 
-  openSettings: () => set({ settingsOpen: true }),
+  openSettings: (tab) =>
+    set((s) => ({
+      settingsOpen: true,
+      settingsTab: tab ?? s.settingsTab,
+    })),
+  setSettingsTab: (tab) => set({ settingsTab: tab }),
   closeSettings: () => set({ settingsOpen: false }),
 
   setUiFont: (key) => {

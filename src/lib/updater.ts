@@ -1,4 +1,4 @@
-// 自动更新纯函数工具：体积格式化、进度计算、错误分类（可单测）
+// 自动更新纯函数工具：体积格式化、进度计算、错误分类与弹窗显示策略（可单测）
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -37,8 +37,14 @@ export function classifyUpdaterError(err: unknown): string {
   if (lower.includes("signature") || lower.includes("minisign")) {
     return "更新包签名校验失败，已中止安装";
   }
-  if (lower.includes("404") || lower.includes("not found") || lower.includes("no release")) {
-    return "远端尚未发布可自动更新的版本清单（latest.json）";
+  if (
+    lower.includes("could not fetch a valid release json") ||
+    lower.includes("valid release json") ||
+    lower.includes("404") ||
+    lower.includes("not found") ||
+    lower.includes("no release")
+  ) {
+    return "远端暂无已公开发布的更新清单（latest.json），请确认 GitHub Releases 中存在已发布的正式版本（非 Draft）或检查网络连接";
   }
   if (
     lower.includes("network") ||
@@ -50,4 +56,19 @@ export function classifyUpdaterError(err: unknown): string {
     return "无法连接更新服务器，请检查网络连接或代理设置";
   }
   return raw ? `检查更新失败：${raw}` : "检查更新失败";
+}
+
+/** 决定右下角悬浮更新卡是否应展示 */
+export function shouldShowUpdateCard(opts: {
+  status: string;
+  availableVersion: string | null;
+  cardDismissed: boolean;
+  skippedVersion: string | null;
+}): boolean {
+  if (opts.cardDismissed) return false;
+  if (opts.status === "downloading" || opts.status === "ready") return true;
+  if (opts.status === "available" && opts.availableVersion) {
+    return opts.availableVersion !== opts.skippedVersion;
+  }
+  return false;
 }
