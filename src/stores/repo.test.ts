@@ -17,6 +17,7 @@ vi.mock("../lib/ipc", () => {
     removeRecent: vi.fn(async () => {}),
     pickDirectory: vi.fn(),
     openRepo: vi.fn(),
+    closeRepoSession: vi.fn(async () => {}),
     cloneRepo: vi.fn(),
     initRepo: vi.fn(),
     getLog: vi.fn(),
@@ -87,6 +88,7 @@ vi.mock("../lib/ipc", () => {
   };
   return {
     ipc: ipcMock,
+    setActiveRepoPath: vi.fn(),
     asGitError: async (e: unknown) => e,
     asAiError: async (e: unknown) => e,
     listenRepoChanged: vi.fn(async () => async () => {}),
@@ -2960,5 +2962,138 @@ describe("写协调器与仓库会话统一（架构深化验证）", () => {
     expect(useRepo.getState().meta).toBeNull();
     expect(useRepo.getState().fileHistoryPath).toBeNull();
     expect(useRepo.getState().reflogOpen).toBe(false);
+  });
+});
+
+describe("多仓库标签页：缓存秒切 + 按仓库隔离写锁 + 防串台", () => {
+  const makeCommit = (id: string, subject: string): CommitEntry => ({
+    id,
+    short_id: id.slice(0, 7),
+    parents: [],
+    subject,
+    author_name: "dev",
+    author_email: "dev@example.com",
+    time: 100,
+    refs: [],
+  });
+
+  const setupTwoRepos = async () => {
+    const repoA = { name: "repo-a", path: "D:/repo-a", branch: "main" };
+    const repoB = { name: "repo-b", path: "D:/repo-b", branch: "dev" };
+    const commitsA = [makeCommit("aaa1111", "feat: repo A commit")];
+    const commitsB = [makeCommit("bbb2222", "fix: repo B commit")];
+
+    vi.mocked(ipc.openRepo).mockImplementation(async (p) => (p === repoA.path ? repoA : repoB));
+    vi.mocked(ipc.getLog).mockImplementation(async () => {
+      const active = useRepo.getState().meta?.path;
+      return { commits: active === repoA.path ? commitsA : commitsB, done: true };
+    });
+    vi.mocked(ipc.getStatus).mockResolvedValue({
+      branch: "main",
+      staged: [],
+      unstaged: [],
+      unmerged: [],
+      operation: null,
+    });
+    vi.mocked(ipc.getBranchSummary).mockImplementation(async () => {
+      const active = useRepo.getState().meta?.path;
+      return { branch: active === repoA.path ? "main" : "dev", upstream: "origin/main", ahead: 1, behind: 0 };
+    });
+
+    await useRepo.getState().openRepo(repoA.path);
+    await useRepo.getState().openRepo(repoB.path);
+    return { repoA, repoB, commitsA, commitsB };
+  };
+
+  it("切回已有缓存的标签页时零清屏秒切，后台静默刷新", async () => {
+    const { repoA } = await setupTwoRepos();
+
+    // 让后续 getLog 处于挂起态，验证切回 A 时无需等待 refresh 完成即可看到缓存的 commits
+    let resolveLog!: (v: { commits: CommitEntry[]; done: boolean }) => void;
+    vi.mocked(ipc.getLog).mockImplementation(
+      () => new Promise((r) => { resolveLog = r; }),
+    );
+
+    await useRepo.getState().switchTab(repoA.path);
+    expect(useRepo.getState().meta?.path).toBe(repoA.path);
+    expect(useRepo.getState().commits.map((c) => c.id)).toEqual(["aaa1111"]);
+
+    // 后台刷新返回更新后的提交后无感替换
+    resolveLog({ commits: [makeCommit("aaa9999", "new commit")], done: true });
+    await vi.waitFor(() =>
+      expect(useRepo.getState().commits.map((c) => c.id)).toEqual(["aaa9999"]),
+    );
+  });
+
+  it("A 标签推送期间切到 B：B 不被写锁阻塞且可并行写操作；A 后台完成后不误刷 B 并带仓库名提示", async () => {
+    const { repoA, repoB } = await setupTwoRepos();
+    await useRepo.getState().switchTab(repoA.path);
+    await vi.waitFor(() => expect(useRepo.getState().refreshBusy).toBe(false));
+
+    // A 发起一个慢推送（挂起）
+    let resolvePush!: (v: string) => void;
+    vi.mocked(ipc.push).mockImplementation(() => new Promise((r) => { resolvePush = r; }));
+    const pushPromise = useRepo.getState().remote("push");
+    expect(useRepo.getState().writeBusy).toBe(true);
+    expect(useRepo.getState().busyRepos[repoA.path]).toBeTruthy();
+
+    // 切到 B：B 的 writeBusy 为 false，可以正常执行 stage 写操作
+    await useRepo.getState().switchTab(repoB.path);
+    await vi.waitFor(() => expect(useRepo.getState().refreshBusy).toBe(false));
+    expect(useRepo.getState().writeBusy).toBe(false);
+    expect(useRepo.getState().busyRepos[repoA.path]).toBeTruthy();
+
+    await useRepo.getState().stage(["b.ts"]);
+    expect(ipc.stage).toHaveBeenCalledWith(["b.ts"]);
+
+    // 记录 B 当前 getLog 次数，验证 A 推送完成后不会误刷 B
+    const logCallsBefore = vi.mocked(ipc.getLog).mock.calls.length;
+    resolvePush("推送成功");
+    await pushPromise;
+
+    expect(useRepo.getState().busyRepos[repoA.path]).toBeUndefined();
+    expect(vi.mocked(ipc.getLog).mock.calls.length).toBe(logCallsBefore);
+    expect(
+      useRepo.getState().toasts.some((t) => t.kind === "ok" && t.text.includes("[repo-a]")),
+    ).toBe(true);
+  });
+
+  it("A 标签后台推送失败时不向当前 B 标签弹出 A 的交互对话框", async () => {
+    const { repoA, repoB } = await setupTwoRepos();
+    await useRepo.getState().switchTab(repoA.path);
+
+    let rejectPush!: (e: unknown) => void;
+    vi.mocked(ipc.push).mockImplementation(() => new Promise((_, rej) => { rejectPush = rej; }));
+    const pushPromise = useRepo.getState().remote("push");
+
+    // 切到 B 后，A 推送因无上游失败
+    await useRepo.getState().switchTab(repoB.path);
+    rejectPush({ kind: "NoUpstream", message: "no upstream" });
+    await pushPromise;
+
+    expect(useRepo.getState().dialog).toBeNull();
+    expect(
+      useRepo.getState().toasts.some((t) => t.kind === "err" && t.text.includes("[repo-a]")),
+    ).toBe(true);
+  });
+
+  it("closeTab 会调用 closeRepoSession 释放后端会话，applyRepoChange 忽略非当前仓库事件", async () => {
+    const { repoA, repoB } = await setupTwoRepos();
+    const logCalls = vi.mocked(ipc.getLog).mock.calls.length;
+
+    // 当前在 B，收到 A 的滞后 watcher 事件 → 直接忽略
+    useRepo.getState().applyRepoChange({
+      repo_path: repoA.path,
+      index: false,
+      refs: true,
+      head: true,
+      worktree: false,
+      worktrees: false,
+    });
+    expect(vi.mocked(ipc.getLog).mock.calls.length).toBe(logCalls);
+
+    await useRepo.getState().closeTab(repoA.path);
+    expect(ipc.closeRepoSession).toHaveBeenCalledWith(repoA.path);
+    expect(useRepo.getState().openTabs.map((t) => t.path)).toEqual([repoB.path]);
   });
 });

@@ -34,8 +34,10 @@ impl Drop for RepoWatcher {
 }
 
 /// `repo-changed` 的载荷：哪些数据面需要重拉
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct RepoChange {
+    /// 触发该事件的仓库路径（多标签页场景下用于过滤非当前仓库的滞后事件）
+    pub repo_path: String,
     /// `.git/index` 变：暂存 / 工作区状态
     pub index: bool,
     /// `refs/**` 或 `packed-refs` 变：分支 / 标签 / 远程 ref
@@ -182,12 +184,14 @@ struct Pending {
 
 pub fn start(
     app: &AppHandle,
+    repo_path: String,
     root: &Path,
     gitdir: &Path,
     common_dir: &Path,
 ) -> notify::Result<RepoWatcher> {
     let app = app.clone();
-    let sink: EventSink = Arc::new(move |change| {
+    let sink: EventSink = Arc::new(move |mut change| {
+        change.repo_path = repo_path.clone();
         let _ = app.emit("repo-changed", change);
     });
     start_with_sink(root, gitdir, common_dir, DEBOUNCE, sink)
@@ -409,7 +413,7 @@ mod tests {
     fn merge_unions_all_faces() {
         let mut c = classify_rel(&[".git/index"]);
         c.merge(classify_rel(&[".git/refs/tags/v1", ".git/HEAD", "README.md"]));
-        assert_eq!(c, RepoChange { index: true, refs: true, head: true, worktree: true, worktrees: false });
+        assert_eq!(c, RepoChange { index: true, refs: true, head: true, worktree: true, worktrees: false, ..Default::default() });
         assert!(!c.is_empty());
         assert!(c.needs_log());
     }

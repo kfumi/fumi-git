@@ -33,9 +33,9 @@ pub fn run() {
             app.manage(commands::AppState {
                 config_path,
                 config: std::sync::Mutex::new(cfg),
-                active: std::sync::Mutex::new(None),
+                repos: std::sync::Mutex::new(std::collections::HashMap::new()),
+                active_path: std::sync::Mutex::new(None),
                 repo_watcher: std::sync::Mutex::new(None),
-                write_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
                 ai_cancels: std::sync::Mutex::new(std::collections::HashMap::new()),
                 initial_repo_path: std::sync::Mutex::new(initial_repo_path),
             });
@@ -47,6 +47,7 @@ pub fn run() {
             commands::set_appearance,
             commands::set_default_open_target,
             commands::open_repo,
+            commands::close_repo_session,
             commands::clone_repo,
             commands::init_repo,
             commands::remove_recent,

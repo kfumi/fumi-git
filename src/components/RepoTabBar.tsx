@@ -1,6 +1,6 @@
 // 顶部多仓库标签页栏：快速切换已打开的多个仓库，各自保留滚动位置、筛选条件与提交草稿
 import { useState } from "react";
-import { FolderGit2, Plus, X } from "lucide-react";
+import { FolderGit2, Loader2, Plus, X } from "lucide-react";
 import { useRepo } from "../stores/repo";
 import { OPEN_TARGET_OPTIONS } from "../lib/openTargets";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
@@ -9,6 +9,7 @@ export function RepoTabBar() {
   const meta = useRepo((s) => s.meta);
   const summary = useRepo((s) => s.summary);
   const openTabs = useRepo((s) => s.openTabs);
+  const busyRepos = useRepo((s) => s.busyRepos);
   const switchTab = useRepo((s) => s.switchTab);
   const closeTab = useRepo((s) => s.closeTab);
   const pickAndOpenRepo = useRepo((s) => s.pickAndOpenRepo);
@@ -54,6 +55,7 @@ export function RepoTabBar() {
       {openTabs.map((tab) => {
         const active = tab.path === meta.path;
         const branch = active ? (summary?.branch ?? meta.branch) : tab.branch;
+        const busyText = busyRepos[tab.path];
         return (
           <div
             key={tab.path}
@@ -78,14 +80,26 @@ export function RepoTabBar() {
             <button
               type="button"
               onClick={() => void switchTab(tab.path)}
-              title={`${tab.name} — ${tab.path}`}
+              title={
+                busyText
+                  ? `${tab.name}（${busyText}） — ${tab.path}`
+                  : `${tab.name} — ${tab.path}`
+              }
               className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
             >
-              <FolderGit2
-                size={12}
-                aria-hidden
-                className={active ? "shrink-0 text-accent-ink" : "shrink-0 text-faint/80"}
-              />
+              {busyText ? (
+                <Loader2
+                  size={12}
+                  aria-hidden
+                  className="shrink-0 animate-spin text-accent-ink"
+                />
+              ) : (
+                <FolderGit2
+                  size={12}
+                  aria-hidden
+                  className={active ? "shrink-0 text-accent-ink" : "shrink-0 text-faint/80"}
+                />
+              )}
               <span className="truncate font-medium">{tab.name}</span>
               {branch && (
                 <span className="max-w-[76px] shrink-0 truncate font-mono text-[0.625rem] text-faint">

@@ -125,6 +125,8 @@ export interface RepoStatus {
 
 /** 后端 `repo-changed` 的载荷：变更分类（决定哪些数据面需要重拉） */
 export interface RepoChange {
+  /** 触发该事件的仓库路径（多标签页场景下用于过滤非当前仓库的滞后事件） */
+  repo_path?: string;
   index: boolean;
   refs: boolean;
   head: boolean;

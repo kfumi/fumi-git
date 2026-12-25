@@ -1,7 +1,7 @@
 // 主 store：仓库、提交日志、选中、详情、工作区、同步动作。
 // IPC 返回视为类型化契约（见 docs/agents 域规则），本模块是前端唯一业务状态源。
 import { create } from "zustand";
-import { asAiError, asGitError, ipc } from "../lib/ipc";
+import { asAiError, asGitError, ipc, setActiveRepoPath } from "../lib/ipc";
 import {
   aiConflictEligibility,
   batchRegions,
@@ -68,7 +68,7 @@ export interface RepoTabEntry {
   branch: string;
 }
 
-/** 每个仓库标签页切换时保留的 UI 状态快照 */
+/** 每个仓库标签页切换时保留的 UI 状态与数据缓存快照（支持秒切渲染 + 后台静默刷新） */
 export interface RepoTabSnapshot {
   mainTab: "changes" | "history";
   filter: string;
@@ -81,6 +81,21 @@ export interface RepoTabSnapshot {
   commitDraft: string;
   commitAmend: boolean;
   graphScrollTop: number;
+  // ── 数据缓存（切回标签页零清屏秒切） ──
+  commits: CommitEntry[];
+  logDone: boolean;
+  detail: CommitDetail | null;
+  workDiff: string | null;
+  status: RepoStatus | null;
+  summary: BranchSummary | null;
+  remotes: string[];
+  refs: RefEntry[];
+  identity: UserIdentity | null;
+  authorStats: AuthorStat[];
+  stashes: StashEntry[];
+  worktrees: WorktreeEntry[];
+  submodules: SubmoduleEntry[];
+  lastWriteAt: number;
 }
 
 export interface Toast {
@@ -170,8 +185,10 @@ interface RepoState {
   toasts: Toast[];
   /** 当前打开的通用对话框；null = 关闭 */
   dialog: DialogDesc | null;
-  /** 有写操作在飞：期间拒绝再发起其它写操作（US31 防重复触发） */
+  /** 当前活跃仓库是否有写操作在飞（派生自 busyRepos[meta.path]，兼容所有只订阅 writeBusy 的组件） */
   writeBusy: boolean;
+  /** 按仓库路径隔离的写操作忙碌表：path → 进行中文案（仓库 A 推送/拉取时，仓库 B 不阻塞） */
+  busyRepos: Record<string, string>;
   /**
    * 刷新闸门状态（单飞 + 合并）：busy 期间来的请求只登记「补跑 + 档位」，
    * 并等补跑那轮落地才 resolve（写操作后的等待语义不退化）。
@@ -656,10 +673,36 @@ interface WriteOptions {
   onError?: (e: unknown, toastId: number) => Promise<string | null | void> | string | null | void;
 }
 
+/** 按仓库路径设置/清除写锁，并同步当前激活仓库的派生 writeBusy */
+function setRepoBusy(
+  set: (partial: Partial<RepoState>) => void,
+  get: () => RepoState,
+  repoPath: string,
+  busyText: string | null,
+): void {
+  if (!repoPath) {
+    set({ writeBusy: busyText !== null });
+    return;
+  }
+  const nextBusy = { ...get().busyRepos };
+  if (busyText === null) delete nextBusy[repoPath];
+  else nextBusy[repoPath] = busyText;
+  const activePath = get().meta?.path;
+  set({
+    busyRepos: nextBusy,
+    writeBusy: !!(activePath && nextBusy[activePath]),
+  });
+}
+
+function isRepoBusy(get: () => RepoState, repoPath: string): boolean {
+  if (!repoPath) return get().writeBusy;
+  return !!get().busyRepos[repoPath] || (get().meta?.path === repoPath && get().writeBusy);
+}
+
 /**
  * 统一 Git 写协调器（Write Coordinator）：
- * 所有会修改仓库状态的写入都经由此处，集中负责 writeBusy 串行守卫、
- * 写后 watcher 抑制戳（markWrite）、busy→ok/err toast 转场与冲突感知刷新。
+ * 所有会修改仓库状态的写入都经由此处，集中负责按仓库隔离的 writeBusy 串行守卫、
+ * 写后 watcher 抑制戳（markWrite）、busy→ok/err toast 转场与防跨标签串台刷新。
  */
 async function runWrite(
   set: (partial: Partial<RepoState>) => void,
@@ -669,11 +712,13 @@ async function runWrite(
   op: () => Promise<string | void>,
   opts?: WriteOptions,
 ): Promise<boolean> {
-  if (get().writeBusy) {
+  const originPath = get().meta?.path ?? "";
+  const originName = get().meta?.name ?? "";
+  if (isRepoBusy(get, originPath)) {
     get().pushToast("err", "有操作正在进行中，请稍候");
     return false;
   }
-  set({ writeBusy: true });
+  setRepoBusy(set, get, originPath, busyText || "操作进行中…");
   const id = busyText ? get().pushToast("busy", busyText) : null;
   const finishToast = (kind: "ok" | "err", text: string) => {
     if (!text) {
@@ -683,25 +728,49 @@ async function runWrite(
     if (id !== null) get().updateToast(id, { kind, text });
     else get().pushToast(kind, text);
   };
+  const withRepoPrefix = (text: string) =>
+    originName && text ? `[${originName}] ${text}` : text;
   const refreshMode = opts?.refresh ?? "full";
   try {
     const msg = await op();
-    // 抑制窗口的起点是 git 操作刚落幕这一刻（不能放 finally：那会把起点推后一个刷新时长）
-    markWrite(set);
-    finishToast("ok", typeof msg === "string" && msg ? msg : okText);
-    if (refreshMode === "full") await get().refresh();
-    else if (refreshMode === "light") await get().refreshLight();
+    const stillActive = !originPath || get().meta?.path === originPath;
+    if (stillActive) {
+      // 抑制窗口的起点是 git 操作刚落幕这一刻（不能放 finally：那会把起点推后一个刷新时长）
+      markWrite(set);
+      finishToast("ok", typeof msg === "string" && msg ? msg : okText);
+      if (refreshMode === "full") await get().refresh();
+      else if (refreshMode === "light") await get().refreshLight();
+    } else {
+      // 用户已切到其他标签页：不刷当前标签，仅更新原标签快照的时间戳并带仓库名提示完成
+      const snap = get().tabSnapshots[originPath];
+      if (snap) {
+        set({
+          tabSnapshots: {
+            ...get().tabSnapshots,
+            [originPath]: { ...snap, lastWriteAt: Date.now() },
+          },
+        });
+      }
+      const rawOk = typeof msg === "string" && msg ? msg : okText;
+      finishToast("ok", withRepoPrefix(rawOk));
+    }
     return true;
   } catch (e) {
-    markWrite(set); // 失败也可能写了 .git（冲突留下的 MERGE_HEAD 等）
-    if (opts?.refreshOnError) await get().refresh();
-    set({ writeBusy: false }); // 写操作本身已结束，允许 onError 引导后续写流（如 mergeUpstreamFlow）
-    const custom = opts?.onError ? await opts.onError(e, id ?? -1) : undefined;
-    if (custom === null) return false;
-    finishToast("err", typeof custom === "string" ? custom : await errText(e));
+    const stillActive = !originPath || get().meta?.path === originPath;
+    setRepoBusy(set, get, originPath, null); // 写操作本身已结束，允许 onError 引导后续写流（如 mergeUpstreamFlow）
+    if (stillActive) {
+      markWrite(set); // 失败也可能写了 .git（冲突留下的 MERGE_HEAD 等）
+      if (opts?.refreshOnError) await get().refresh();
+      const custom = opts?.onError ? await opts.onError(e, id ?? -1) : undefined;
+      if (custom === null) return false;
+      finishToast("err", typeof custom === "string" ? custom : await errText(e));
+    } else {
+      // 后台标签页失败：绝不在当前标签页弹出属于原仓库的交互框，仅 toast 告知
+      finishToast("err", withRepoPrefix(await errText(e)));
+    }
     return false;
   } finally {
-    set({ writeBusy: false });
+    setRepoBusy(set, get, originPath, null);
   }
 }
 
@@ -717,7 +786,7 @@ interface FormWriteOptions {
 }
 
 /**
- * 表单/对话框写协调器：与 runWrite 共用同一 writeBusy 锁与 markWrite 抑制语义，
+ * 表单/对话框写协调器：与 runWrite 共用同一按仓库隔离的 busyRepos 锁与 markWrite 抑制语义，
  * 失败时不弹全局 toast，而是把错误文案返回给对话框内联展示；成功返回 null。
  */
 async function runFormWrite(
@@ -727,26 +796,34 @@ async function runFormWrite(
   op: () => Promise<string | void>,
   opts?: FormWriteOptions,
 ): Promise<string | null> {
-  if (get().writeBusy) return "有操作正在进行中，请稍候";
-  set({ writeBusy: true });
+  const originPath = get().meta?.path ?? "";
+  const originName = get().meta?.name ?? "";
+  if (isRepoBusy(get, originPath)) return "有操作正在进行中，请稍候";
+  setRepoBusy(set, get, originPath, okText || "操作进行中…");
   const refreshMode = opts?.refresh ?? "full";
   try {
     const msg = await op();
-    markWrite(set);
-    opts?.beforeRefresh?.();
-    if (refreshMode === "full") await get().refresh();
-    else if (refreshMode === "light") await get().refreshLight();
-    const handled = await opts?.afterRefresh?.(msg);
-    if (!handled) {
+    const stillActive = !originPath || get().meta?.path === originPath;
+    if (stillActive) {
+      markWrite(set);
+      opts?.beforeRefresh?.();
+      if (refreshMode === "full") await get().refresh();
+      else if (refreshMode === "light") await get().refreshLight();
+      const handled = await opts?.afterRefresh?.(msg);
+      if (!handled) {
+        const text = typeof msg === "string" && msg ? msg : okText;
+        if (text) get().pushToast("ok", text);
+      }
+    } else {
       const text = typeof msg === "string" && msg ? msg : okText;
-      if (text) get().pushToast("ok", text);
+      if (text) get().pushToast("ok", originName ? `[${originName}] ${text}` : text);
     }
     return null;
   } catch (e) {
-    markWrite(set);
+    if (!originPath || get().meta?.path === originPath) markWrite(set);
     return opts?.rawErrorMessage ? (await asGitError(e)).message : await errText(e);
   } finally {
-    set({ writeBusy: false });
+    setRepoBusy(set, get, originPath, null);
   }
 }
 
@@ -973,7 +1050,9 @@ function invalidateSessionTokens(): void {
 
 /**
  * 统一仓库会话激活（open / clone / init 共用）：
- * 负责快照上一个标签页、作废旧代次请求、同步 openTabs、统一复位会话字段并刷新。
+ * 负责快照上一个标签页（UI + 数据缓存）、作废旧代次请求、同步 openTabs 与当前活跃路径：
+ * - 切回已有快照的标签页：立即恢复缓存数据（零清屏秒切），再后台静默刷新；
+ * - 首次打开的仓库：清空会话并等待首轮刷新落地。
  */
 async function activateRepoSession(
   set: (partial: Partial<RepoState>) => void,
@@ -996,10 +1075,25 @@ async function activateRepoSession(
       commitDraft: prev.commitDraft,
       commitAmend: prev.commitAmend,
       graphScrollTop: prev.graphScrollTop,
+      commits: prev.commits,
+      logDone: prev.logDone,
+      detail: prev.detail,
+      workDiff: prev.workDiff,
+      status: prev.status,
+      summary: prev.summary,
+      remotes: prev.remotes,
+      refs: prev.refs,
+      identity: prev.identity,
+      authorStats: prev.authorStats,
+      stashes: prev.stashes,
+      worktrees: prev.worktrees,
+      submodules: prev.submodules,
+      lastWriteAt: prev.lastWriteAt,
     };
   }
 
   invalidateSessionTokens();
+  setActiveRepoPath?.(meta.path);
 
   const restored = opts?.restoreSnapshot ? nextSnapshots[meta.path] : undefined;
   const existingIdx = prev.openTabs.findIndex((t) => t.path === meta.path);
@@ -1015,6 +1109,7 @@ async function activateRepoSession(
     meta,
     openTabs: nextTabs,
     tabSnapshots: nextSnapshots,
+    writeBusy: !!prev.busyRepos[meta.path],
     ...(restored
       ? {
           mainTab: restored.mainTab,
@@ -1028,15 +1123,41 @@ async function activateRepoSession(
           commitDraft: restored.commitDraft,
           commitAmend: restored.commitAmend,
           graphScrollTop: restored.graphScrollTop,
+          commits: restored.commits,
+          logDone: restored.logDone,
+          detail: restored.detail,
+          workDiff: restored.workDiff,
+          status: restored.status,
+          summary: restored.summary,
+          remotes: restored.remotes,
+          refs: restored.refs,
+          identity: restored.identity,
+          authorStats: restored.authorStats,
+          stashes: restored.stashes,
+          worktrees: restored.worktrees,
+          submodules: restored.submodules,
+          lastWriteAt: restored.lastWriteAt,
         }
       : {}),
   });
 
-  await get().refresh();
-  if (restored?.selectedId) {
-    void get().select(restored.selectedId);
+  if (restored) {
+    // 命中标签缓存：界面已瞬间切换完成，后台静默刷新最新 Git 状态与配置，不阻塞交互
+    void get()
+      .refresh()
+      .then(() => {
+        if (restored.selectedId && !restored.detail && get().meta?.path === meta.path) {
+          void get().select(restored.selectedId);
+        }
+      });
+    void ipc
+      .getConfig()
+      .then((cfg) => set({ config: cfg }))
+      .catch(() => {});
+  } else {
+    await get().refresh();
+    set({ config: await ipc.getConfig() });
   }
-  set({ config: await ipc.getConfig() });
 }
 
 /** 一轮全量刷新：日志首页 + status / summary / stash / remotes / refs / identity */
@@ -1046,6 +1167,7 @@ async function doRefreshOnce(
 ): Promise<void> {
   const { meta } = get();
   if (!meta) return;
+  const targetPath = meta.path;
   try {
     const token = ++logToken;
     const [page, status, summary, stashes, remotes, refs, identity, worktrees, submodules] =
@@ -1065,7 +1187,44 @@ async function doRefreshOnce(
     const nextBranch = summary?.branch;
     const prevTabs = get().openTabs;
     const tabsNeedSync =
-      !!nextBranch && prevTabs.some((t) => t.path === meta.path && t.branch !== nextBranch);
+      !!nextBranch && prevTabs.some((t) => t.path === targetPath && t.branch !== nextBranch);
+    const tabsPatch = tabsNeedSync
+      ? {
+          openTabs: prevTabs.map((t) =>
+            t.path === targetPath ? { ...t, branch: nextBranch } : t,
+          ),
+        }
+      : {};
+
+    // 刷新在途期间用户切到了别的标签页：绝不污染当前视图，把最新数据写回原标签快照
+    if (get().meta?.path !== targetPath) {
+      const snap = get().tabSnapshots[targetPath];
+      if (snap) {
+        const logPatch = page ? logPagePatch(page, snap.logFilter, get()) : {};
+        set({
+          ...tabsPatch,
+          tabSnapshots: {
+            ...get().tabSnapshots,
+            [targetPath]: {
+              ...snap,
+              ...logPatch,
+              status,
+              summary,
+              stashes,
+              remotes,
+              refs,
+              worktrees,
+              submodules,
+              identity: identity ?? snap.identity,
+            },
+          },
+        });
+      } else if (tabsNeedSync) {
+        set(tabsPatch);
+      }
+      return;
+    }
+
     set({
       // 期间又有更新的日志请求 → 这份日志页作废，但其余数据面照常落地
       ...(page && token === logToken ? logPagePatch(page, get().logFilter, get()) : {}),
@@ -1076,20 +1235,16 @@ async function doRefreshOnce(
       refs,
       worktrees,
       submodules,
-      ...(tabsNeedSync
-        ? {
-            openTabs: prevTabs.map((t) =>
-              t.path === meta.path ? { ...t, branch: nextBranch } : t,
-            ),
-          }
-        : {}),
+      ...tabsPatch,
       // 身份临时取不到时保留上一份：别把「只看我的」变成灰的
       identity: identity ?? get().identity,
       loadingMore: false,
     });
     pruneViews(set, get);
   } catch (e) {
-    get().pushToast("err", await errText(e));
+    if (get().meta?.path === targetPath) {
+      get().pushToast("err", await errText(e));
+    }
   }
 }
 
@@ -1098,12 +1253,28 @@ async function doRefreshLightOnce(
   set: (partial: Partial<RepoState>) => void,
   get: () => RepoState,
 ): Promise<void> {
-  if (!get().meta) return;
+  const targetPath = get().meta?.path;
+  if (!targetPath) return;
   const [status, stashes] = await Promise.all([
     ipc.getStatus().catch(() => null),
     ipc.stashList().catch(() => null),
   ]);
-  if (!get().meta) return; // 期间关仓库了
+  if (get().meta?.path !== targetPath) {
+    const snap = get().tabSnapshots[targetPath];
+    if (snap) {
+      set({
+        tabSnapshots: {
+          ...get().tabSnapshots,
+          [targetPath]: {
+            ...snap,
+            status: status ?? snap.status,
+            stashes: stashes ?? snap.stashes,
+          },
+        },
+      });
+    }
+    return;
+  }
   set({ status: status ?? get().status, stashes: stashes ?? get().stashes });
   pruneViews(set, get);
 }
@@ -1222,6 +1393,7 @@ export const useRepo = create<RepoState>((set, get) => ({
   toasts: [],
   dialog: null,
   writeBusy: false,
+  busyRepos: {},
   /** 刷新闸门（单飞 + 合并）与写后抑制窗口 */
   refreshBusy: false,
   refreshDirty: false,
@@ -2068,6 +2240,8 @@ export const useRepo = create<RepoState>((set, get) => ({
     const nextSnapshots = { ...tabSnapshots };
     delete nextSnapshots[path];
     set({ openTabs: nextTabs, tabSnapshots: nextSnapshots });
+    // 释放后端会话（若该仓库仍有后台写操作在飞，它持有独立的 Arc 锁与 GitRepo，不受影响）
+    void ipc.closeRepoSession?.(path)?.catch(() => {});
     if (meta?.path === path) {
       if (nextTabs.length === 0) {
         get().closeRepo();
@@ -2577,12 +2751,18 @@ export const useRepo = create<RepoState>((set, get) => ({
   },
 
   closeRepo: () => {
+    const tabs = get().openTabs;
+    for (const t of tabs) {
+      void ipc.closeRepoSession?.(t.path)?.catch(() => {});
+    }
     invalidateSessionTokens();
+    setActiveRepoPath?.(null);
     set({
       ...emptyRepoSessionState(),
       meta: null,
       openTabs: [],
       tabSnapshots: {},
+      writeBusy: false,
     });
   },
 
@@ -2627,6 +2807,9 @@ export const useRepo = create<RepoState>((set, get) => ({
     ),
 
   applyRepoChange: (change) => {
+    const activePath = get().meta?.path;
+    // 多标签页下过滤非当前活跃仓库的滞后 watcher 事件
+    if (change.repo_path && activePath && change.repo_path !== activePath) return;
     // 自己刚写完仓库：watcher 那一轮已被写操作自己的 refresh 覆盖
     if (Date.now() - get().lastWriteAt < REPO_CHANGE_SUPPRESS_MS) return;
     // 工作树注册信息变了：只重拉列表（提交历史与工作树无关，不必整轮刷新）
@@ -2642,14 +2825,17 @@ export const useRepo = create<RepoState>((set, get) => ({
       set({ selectedId: null, detail: null, openFiles: [], detailFile: null });
       return;
     }
+    const targetPath = get().meta?.path;
     set({ selectedId: id, detailLoading: true });
     try {
       const iw = get().diffIgnoreWhitespace;
       const detail = iw ? await ipc.getCommitDetail(id, true) : await ipc.getCommitDetail(id);
-      // 换提交后文件 tab 清空，点击文件才展开 diff
-      if (get().selectedId === id) set({ detail, detailLoading: false, openFiles: [], detailFile: null });
+      // 换提交后文件 tab 清空，点击文件才展开 diff；且校验仍在同一仓库
+      if (get().meta?.path === targetPath && get().selectedId === id) {
+        set({ detail, detailLoading: false, openFiles: [], detailFile: null });
+      }
     } catch (e) {
-      if (get().selectedId === id) {
+      if (get().meta?.path === targetPath && get().selectedId === id) {
         set({ detail: null, detailLoading: false, openFiles: [], detailFile: null });
         get().pushToast("err", await errText(e));
       }
@@ -2690,17 +2876,21 @@ export const useRepo = create<RepoState>((set, get) => ({
   },
 
   reloadWorkDiff: async (path, staged) => {
+    const targetPath = get().meta?.path;
     set({ workFile: path, workStaged: staged, workDiff: null, workDiffLoading: true });
     try {
       const iw = get().diffIgnoreWhitespace;
       const patch = iw
         ? await ipc.getWorktreeDiff(staged, path, true)
         : await ipc.getWorktreeDiff(staged, path);
-      if (get().workFile === path && get().workStaged === staged)
+      if (get().meta?.path === targetPath && get().workFile === path && get().workStaged === staged) {
         set({ workDiff: patch ?? null, workDiffLoading: false });
+      }
     } catch (e) {
-      if (get().workFile === path) set({ workDiffLoading: false });
-      get().pushToast("err", await errText(e));
+      if (get().meta?.path === targetPath && get().workFile === path) {
+        set({ workDiffLoading: false });
+        get().pushToast("err", await errText(e));
+      }
     }
   },
 
