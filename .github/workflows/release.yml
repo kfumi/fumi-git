@@ -10,8 +10,49 @@ permissions:
   contents: write
 
 jobs:
+  create-release:
+    name: Create Draft Release
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.create.outputs.release_id }}
+      tag: ${{ steps.create.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create or reuse draft release
+        id: create
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          TAG="v${VERSION}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          EXISTING_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases" \
+            --jq "[.[] | select(.tag_name == \"${TAG}\")][0].id // empty")
+
+          if [ -n "${EXISTING_ID}" ]; then
+            echo "Reusing existing release ${TAG} (id=${EXISTING_ID})"
+            RELEASE_ID="${EXISTING_ID}"
+          else
+            echo "Creating draft release ${TAG}..."
+            RELEASE_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases" \
+              -X POST \
+              -f tag_name="${TAG}" \
+              -f target_commitish="${GITHUB_SHA}" \
+              -f name="FumiGit ${TAG}" \
+              -f body="查看变更记录请访问提交历史。下载对应平台安装包，或直接通过应用内「设置 → 关于 → 检查更新」完成升级。" \
+              -F draft=true \
+              -F prerelease=false \
+              --jq '.id')
+            echo "Created draft release ${TAG} (id=${RELEASE_ID})"
+          fi
+
+          echo "release_id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
+
   publish-tauri:
     name: Build (${{ matrix.label }})
+    needs: create-release
     strategy:
       fail-fast: false
       matrix:
@@ -19,15 +60,16 @@ jobs:
           - label: Windows (x64)
             platform: windows-latest
             args: "--config src-tauri/tauri.release.conf.json"
-          - label: macOS (Apple Silicon)
-            platform: macos-latest
-            args: "--target aarch64-apple-darwin --config src-tauri/tauri.release.conf.json"
-          - label: macOS (Intel)
-            platform: macos-latest
-            args: "--target x86_64-apple-darwin --config src-tauri/tauri.release.conf.json"
-          - label: Linux (x64)
-            platform: ubuntu-22.04
-            args: "--config src-tauri/tauri.release.conf.json"
+          # 暂只构建 Windows，待有 macOS / Linux 用户需求时取消注释恢复
+          # - label: macOS (Apple Silicon)
+          #   platform: macos-latest
+          #   args: "--target aarch64-apple-darwin --config src-tauri/tauri.release.conf.json"
+          # - label: macOS (Intel)
+          #   platform: macos-latest
+          #   args: "--target x86_64-apple-darwin --config src-tauri/tauri.release.conf.json"
+          # - label: Linux (x64)
+          #   platform: ubuntu-22.04
+          #   args: "--config src-tauri/tauri.release.conf.json"
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -73,26 +115,23 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: v__VERSION__
-          releaseName: "FumiGit v__VERSION__"
-          releaseBody: "查看变更记录请访问提交历史。下载对应平台安装包，或直接通过应用内「设置 → 关于 → 检查更新」完成升级。"
-          releaseDraft: true
-          prerelease: false
+          releaseId: ${{ needs.create-release.outputs.release_id }}
           includeUpdaterJson: true
           args: ${{ matrix.args }}
 
   publish-release:
     name: Publish GitHub Release
-    needs: publish-tauri
+    needs: [create-release, publish-tauri]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
       - name: Publish draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          TAG="v${VERSION}"
-          echo "Publishing release ${TAG}..."
-          gh release edit "${TAG}" --draft=false --latest
+          RELEASE_ID="${{ needs.create-release.outputs.release_id }}"
+          TAG="${{ needs.create-release.outputs.tag }}"
+          echo "Publishing release ${TAG} (id=${RELEASE_ID})..."
+          gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+            -X PATCH \
+            -F draft=false \
+            -f make_latest=true
