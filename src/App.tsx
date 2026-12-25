@@ -13,7 +13,7 @@ import { useAppearance, ZOOM } from "./appearance";
 import { useKeybindings } from "./stores/keybindings";
 import { isEditableTarget, matchesShortcut } from "./lib/keybindings";
 import { useAi } from "./stores/ai";
-import { useUpdater } from "./stores/updater";
+import { startAutoUpdateLoop, useUpdater } from "./stores/updater";
 import { Sidebar } from "./components/Sidebar";
 import { Toolbar } from "./components/Toolbar";
 import { RepoTabBar } from "./components/RepoTabBar";
@@ -79,15 +79,12 @@ export default function App() {
     void useAi.getState().hydrate();
     void useCommandLog.getState().hydrate();
     void useUpdater.getState().hydrateVersion();
-    // 启动 3 秒后在后台静默检查更新（不阻塞首屏，失败不打扰）
-    const updateTimer = window.setTimeout(() => {
-      const u = useUpdater.getState();
-      if (u.autoCheck) void u.checkForUpdates({ silent: true });
-    }, 3000);
+    // 启动后台自动更新检测（启动延迟 + 失败退避重试 + 定时轮询 + 切回前台/联网补查）
+    const stopAutoUpdate = startAutoUpdateLoop();
     const un = listenRepoChanged((change) => void useRepo.getState().applyRepoChange(change));
     const unLog = listenGitCommandLog((entry) => useCommandLog.getState().append(entry));
     return () => {
-      window.clearTimeout(updateTimer);
+      stopAutoUpdate();
       void un.then((f) => f());
       void unLog.then((f) => f());
     };

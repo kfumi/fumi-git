@@ -4,6 +4,7 @@ import {
   computeProgress,
   formatBytes,
   shouldShowUpdateCard,
+  shouldTriggerAutoCheck,
 } from "./updater";
 
 describe("updater helpers", () => {
@@ -66,6 +67,69 @@ describe("updater helpers", () => {
         availableVersion: "0.2.0",
         cardDismissed: false,
         skippedVersion: "0.2.0",
+      }),
+    ).toBe(true);
+  });
+
+  it("gates background auto-check by setting, status, and throttle interval", () => {
+    const now = 1_000_000;
+    const gap = 30 * 60 * 1000;
+    expect(
+      shouldTriggerAutoCheck({
+        autoCheck: false,
+        status: "idle",
+        checkedAt: null,
+        now,
+        minGapMs: gap,
+        force: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldTriggerAutoCheck({
+        autoCheck: true,
+        status: "available",
+        checkedAt: null,
+        now,
+        minGapMs: gap,
+        force: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldTriggerAutoCheck({
+        autoCheck: true,
+        status: "downloading",
+        checkedAt: null,
+        now,
+        minGapMs: gap,
+        force: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldTriggerAutoCheck({
+        autoCheck: true,
+        status: "idle",
+        checkedAt: now - 10_000,
+        now,
+        minGapMs: gap,
+      }),
+    ).toBe(false);
+    expect(
+      shouldTriggerAutoCheck({
+        autoCheck: true,
+        status: "idle",
+        checkedAt: now - gap,
+        now,
+        minGapMs: gap,
+      }),
+    ).toBe(true);
+    expect(
+      shouldTriggerAutoCheck({
+        autoCheck: true,
+        status: "idle",
+        checkedAt: now - 10_000,
+        now,
+        minGapMs: gap,
+        force: true,
       }),
     ).toBe(true);
   });

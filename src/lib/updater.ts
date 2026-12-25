@@ -1,4 +1,13 @@
-// 自动更新纯函数工具：体积格式化、进度计算、错误分类与弹窗显示策略（可单测）
+// 自动更新纯函数工具：体积格式化、进度计算、错误分类、自动检查调度与弹窗显示策略（可单测）
+
+/** 启动后首次静默检查延迟（避开首屏渲染峰值） */
+export const AUTO_CHECK_INITIAL_DELAY_MS = 2_500;
+/** 后台定时轮询间隔（2 小时） */
+export const AUTO_CHECK_INTERVAL_MS = 2 * 60 * 60 * 1000;
+/** 窗口切回前台 / 网络恢复触发检查的最小节流间隔（30 分钟） */
+export const AUTO_CHECK_FOCUS_MIN_GAP_MS = 30 * 60 * 1000;
+/** 启动/定时静默检查遇到瞬时网络错误时的退避重试间隔 */
+export const AUTO_CHECK_RETRY_DELAYS_MS = [30_000, 120_000] as const;
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -71,4 +80,27 @@ export function shouldShowUpdateCard(opts: {
     return opts.availableVersion !== opts.skippedVersion;
   }
   return false;
+}
+
+/** 决定当前时机是否应发起一次静默自动检查更新 */
+export function shouldTriggerAutoCheck(opts: {
+  autoCheck: boolean;
+  status: string;
+  checkedAt: number | null;
+  now: number;
+  minGapMs: number;
+  force?: boolean;
+}): boolean {
+  if (!opts.autoCheck) return false;
+  if (
+    opts.status === "checking" ||
+    opts.status === "downloading" ||
+    opts.status === "ready" ||
+    opts.status === "available"
+  ) {
+    return false;
+  }
+  if (opts.force) return true;
+  if (opts.checkedAt === null) return true;
+  return opts.now - opts.checkedAt >= opts.minGapMs;
 }

@@ -429,16 +429,16 @@ function GeneralTab({ onOpenRepoTab }: { onOpenRepoTab: () => void }) {
         </p>
       </div>
 
-      {/* 启动自动检查更新 */}
+      {/* 自动检查更新 */}
       <GroupCard title="应用更新">
         <SettingRow
-          label="启动时自动检查更新"
-          hint="应用启动后在后台静默检查 GitHub Releases 新版本，网络异常不打扰"
+          label="自动检查更新"
+          hint="启动后、切回前台及后台定时静默检查 GitHub Releases 新版本，网络异常自动退避重试且不打扰"
         >
           <Toggle
             checked={autoCheckUpdates}
             onChange={setAutoCheckUpdates}
-            ariaLabel="启动时自动检查更新"
+            ariaLabel="自动检查更新"
           />
         </SettingRow>
       </GroupCard>
@@ -1444,6 +1444,7 @@ function AboutTab() {
   const downloadedBytes = useUpdater((s) => s.downloadedBytes);
   const totalBytes = useUpdater((s) => s.totalBytes);
   const error = useUpdater((s) => s.error);
+  const lastSilentError = useUpdater((s) => s.lastSilentError);
   const hydrateVersion = useUpdater((s) => s.hydrateVersion);
   const checkForUpdates = useUpdater((s) => s.checkForUpdates);
   const downloadAndInstall = useUpdater((s) => s.downloadAndInstall);
@@ -1517,7 +1518,9 @@ function AboutTab() {
                   ? totalBytes
                     ? `${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}`
                     : `已下载 ${formatBytes(downloadedBytes)}`
-                  : "基于 Tauri Updater 签名校验，安全增量升级"}
+                  : status === "idle" && lastSilentError
+                    ? `最近一次后台检查未完成：${lastSilentError}`
+                    : "基于 Tauri Updater 签名校验，安全增量升级"}
               </div>
             </div>
 
